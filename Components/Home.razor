@@ -599,21 +599,25 @@
                         }
                         <MudTd Style="text-align: right;">
                             <div class="d-flex align-center justify-end gap-1">
-                                <MudButton Variant="Variant.Filled"
-                                           Color="Color.Primary"
-                                           Size="Size.Small"
-                                           OnClick="@(() => ApplyProfileAsync(context.FileName))"
-                                           Style="color: #0B0F19; font-weight: 700; font-size: 0.75rem;">
-                                    Apply
-                                </MudButton>
-                                @if (PluginManager.ActivePlugin.Id == "starcitizen") {
-                                    <MudButton Variant="Variant.Outlined"
-                                               Color="Color.Secondary"
+                                <MudTooltip Text="Writes this profile into your active actionmaps.xml and aligns joystick slots so it works immediately on game launch">
+                                    <MudButton Variant="Variant.Filled"
+                                               Color="Color.Primary"
                                                Size="Size.Small"
-                                               OnClick="@(() => CopyProfileToStarCitizenAsync(context.FileName))"
-                                               Style="font-size: 0.75rem;">
-                                        Deploy
+                                               OnClick="@(() => ApplyProfileAsync(context.FileName))"
+                                               Style="color: #0B0F19; font-weight: 700; font-size: 0.75rem;">
+                                        Apply to XML
                                     </MudButton>
+                                </MudTooltip>
+                                @if (PluginManager.ActivePlugin.Id == "starcitizen") {
+                                    <MudTooltip Text="Copies a slot-aligned XML into Star Citizen's Controls\Mappings folder">
+                                        <MudButton Variant="Variant.Outlined"
+                                                   Color="Color.Secondary"
+                                                   Size="Size.Small"
+                                                   OnClick="@(() => CopyProfileToStarCitizenAsync(context.FileName))"
+                                                   Style="font-size: 0.75rem;">
+                                            To Mappings
+                                        </MudButton>
+                                    </MudTooltip>
                                 }
                                 <MudIconButton Icon="@Icons.Material.Filled.Delete"
                                                Color="Color.Error"
@@ -1765,6 +1769,7 @@
         var result = await XmlService.ApplySavedProfileToActiveAsync(fileName);
         if (result.Success) {
             Snackbar.Add(result.Message, Severity.Success);
+            await RefreshAlignmentCheckAsync();
             await ReloadXmlMappingsAsync();
             await ReloadSavedProfilesAsync();
         } else {

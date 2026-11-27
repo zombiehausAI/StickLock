@@ -133,6 +133,28 @@ public class ActionMapsXmlService : IActionMapsXmlService {
             }
         }
 
+        if (!check.IsMisaligned && liveDevices.Count > 0) {
+            try {
+                await using var stream = File.OpenRead(xmlPath);
+                var doc = await XDocument.LoadAsync(stream, LoadOptions.None, CancellationToken.None);
+                var optionsSwapMap = ComputeSlotSwapMap(canonical, liveDevices, xmlMappings);
+                var rebindSwapMap = ComputeRebindSwapMap(doc, canonical, liveDevices, optionsSwapMap);
+                if (rebindSwapMap.Count > 0) {
+                    check.IsMisaligned = true;
+                    foreach (var kv in rebindSwapMap) {
+                        var liveMatch = liveDevices.FirstOrDefault(d => d.SlotIndex == kv.Value);
+                        check.Mismatches.Add(new StickMismatchDetail {
+                            DeviceName = $"{liveMatch?.ProductName ?? $"Stick {kv.Value}"} (Rebinds)",
+                            XmlInstance = kv.Key,
+                            LiveWindowsSlot = kv.Value
+                        });
+                    }
+                }
+            } catch {
+                // Ignore transient XML read failures during status polling
+            }
+        }
+
         check.InGameResortCommand = await GetConsoleResortCommandAsync();
 
         if (check.IsMisaligned) {
@@ -327,19 +349,20 @@ public class ActionMapsXmlService : IActionMapsXmlService {
 
             foreach (var targetXml in targetPaths) {
                 var targetMappings = await ParseXmlMappingsFromFileAsync(targetXml);
-                var swapMap = ComputeSlotSwapMap(canonical, liveDevices, targetMappings);
-                if (swapMap.Count == 0) {
+                var optionsSwapMap = ComputeSlotSwapMap(canonical, liveDevices, targetMappings);
+                var doc = await Task.Run(() => XDocument.Load(targetXml));
+                var rebindSwapMap = ComputeRebindSwapMap(doc, canonical, liveDevices, optionsSwapMap);
+                if (optionsSwapMap.Count == 0 && rebindSwapMap.Count == 0) {
                     continue;
                 }
 
                 if (string.Equals(targetXml, xmlPath, StringComparison.OrdinalIgnoreCase)) {
-                    primarySwapMap = swapMap;
+                    primarySwapMap = rebindSwapMap.Count > 0 ? rebindSwapMap : optionsSwapMap;
                 }
 
                 var bPath = await Task.Run(() => {
                     var backup = CreateBackup(targetXml);
-                    var doc = XDocument.Load(targetXml);
-                    ApplyTransform(doc, swapMap);
+                    ApplyTransform(doc, optionsSwapMap, rebindSwapMap);
                     doc.Save(targetXml);
 
                     if (string.Equals(targetXml, xmlPath, StringComparison.OrdinalIgnoreCase)) {
@@ -1323,11 +1346,22 @@ public class ActionMapsXmlService : IActionMapsXmlService {
         }
 
         try {
+            var liveDevices = await _directInputService.RefreshDevicesAsync();
+            var canonical = _configService.Config.CanonicalSticks;
+            var sourceMappings = await ParseXmlMappingsFromFileAsync(sourcePath);
+
             await Task.Run(() => {
+                var doc = XDocument.Load(sourcePath);
+                var optionsSwapMap = ComputeSlotSwapMap(canonical, liveDevices, sourceMappings);
+                var rebindSwapMap = ComputeRebindSwapMap(doc, canonical, liveDevices, optionsSwapMap);
+                if (optionsSwapMap.Count > 0 || rebindSwapMap.Count > 0) {
+                    ApplyTransform(doc, optionsSwapMap, rebindSwapMap);
+                }
+
                 foreach (var dir in targetDirs) {
                     Directory.CreateDirectory(dir);
                     var destPath = Path.Combine(dir, profileFileName);
-                    File.Copy(sourcePath, destPath, overwrite: true);
+                    doc.Save(destPath);
                 }
             });
 
@@ -1573,8 +1607,127 @@ public class ActionMapsXmlService : IActionMapsXmlService {
         return swapMap;
     }
 
-    private void ApplyTransform(XDocument doc, Dictionary<int, int> swapMap) {
-        if (swapMap.Count == 0) {
+    private Dictionary<int, int> ComputeRebindSwapMap(
+        XDocument doc,
+        List<CanonicalStick> canonical,
+        IReadOnlyList<DirectInputDevice> liveDevices,
+        Dictionary<int, int> optionsSwapMap) {
+        if (optionsSwapMap.Count > 0) {
+            return new Dictionary<int, int>(optionsSwapMap);
+        }
+
+        var rebindSwapMap = new Dictionary<int, int>();
+        if (liveDevices.Count == 0) {
+            return rebindSwapMap;
+        }
+
+        var movementMap = doc.Descendants("actionmap")
+            .FirstOrDefault(e => string.Equals((string?)e.Attribute("name"), "spaceship_movement", StringComparison.OrdinalIgnoreCase));
+
+        var flightRebindSlot = ExtractSlotFromMovementAction(movementMap, "v_pitch", "v_yaw", "v_roll");
+        var strafeRebindSlot = ExtractSlotFromMovementAction(movementMap, "v_strafe_lateral", "v_strafe_longitudinal", "v_strafe_vertical");
+
+        var liveRightSlot = ResolveLiveRoleSlot(canonical, liveDevices, isRight: true);
+        var liveLeftSlot = ResolveLiveRoleSlot(canonical, liveDevices, isRight: false);
+
+        if (flightRebindSlot > 0 && liveRightSlot > 0 && flightRebindSlot != liveRightSlot) {
+            rebindSwapMap[flightRebindSlot] = liveRightSlot;
+        }
+
+        if (strafeRebindSlot > 0 && liveLeftSlot > 0 && strafeRebindSlot != liveLeftSlot) {
+            rebindSwapMap[strafeRebindSlot] = liveLeftSlot;
+        }
+
+        // Complete any remaining orphaned rebind slots (e.g. active jsX_ bindings where <options instance="X"> has no Product)
+        if (rebindSwapMap.Count > 0) {
+            var populatedOptionsSlots = doc.Descendants("options")
+                .Where(o => string.Equals((string?)o.Attribute("type"), "joystick", StringComparison.OrdinalIgnoreCase) &&
+                            !string.IsNullOrWhiteSpace((string?)o.Attribute("Product")) &&
+                            int.TryParse((string?)o.Attribute("instance"), out _))
+                .Select(o => int.Parse((string)o.Attribute("instance")!))
+                .ToHashSet();
+
+            var vacatedSlots = rebindSwapMap.Keys.Except(rebindSwapMap.Values).ToList();
+            var displacedTargets = rebindSwapMap.Values
+                .Where(target => !rebindSwapMap.ContainsKey(target) && populatedOptionsSlots.Contains(target))
+                .Distinct()
+                .ToList();
+
+            for (var i = 0; i < Math.Min(displacedTargets.Count, vacatedSlots.Count); i++) {
+                if (displacedTargets[i] != vacatedSlots[i]) {
+                    rebindSwapMap[displacedTargets[i]] = vacatedSlots[i];
+                }
+            }
+        }
+
+        return rebindSwapMap;
+    }
+
+    private int ResolveLiveRoleSlot(List<CanonicalStick> canonical, IReadOnlyList<DirectInputDevice> liveDevices, bool isRight) {
+        var designatedGuid = isRight
+            ? _configService.Config.DesignatedRightStickGuid
+            : _configService.Config.DesignatedLeftStickGuid;
+
+        if (!string.IsNullOrWhiteSpace(designatedGuid) && !designatedGuid.Equals("auto", StringComparison.OrdinalIgnoreCase)) {
+            if (Guid.TryParse(designatedGuid, out var parsedGuid)) {
+                var liveByDesignated = liveDevices.FirstOrDefault(d => d.InstanceGuid == parsedGuid || d.ProductGuid == parsedGuid);
+                if (liveByDesignated != null) {
+                    return liveByDesignated.SlotIndex;
+                }
+            }
+        }
+
+        foreach (var stick in canonical) {
+            var matchesRole = isRight
+                ? (stick.FriendlyRoleName.Contains("Right", StringComparison.OrdinalIgnoreCase) ||
+                   stick.FriendlyRoleName.Contains("Flight", StringComparison.OrdinalIgnoreCase) ||
+                   IsRightStickName(stick.ProductName))
+                : (stick.FriendlyRoleName.Contains("Left", StringComparison.OrdinalIgnoreCase) ||
+                   stick.FriendlyRoleName.Contains("Strafe", StringComparison.OrdinalIgnoreCase) ||
+                   stick.FriendlyRoleName.Contains("Throttle", StringComparison.OrdinalIgnoreCase) ||
+                   IsLeftStickName(stick.ProductName));
+
+            if (matchesRole) {
+                var live = liveDevices.FirstOrDefault(d => IsStickMatch(stick, d));
+                if (live != null) {
+                    return live.SlotIndex;
+                }
+            }
+        }
+
+        var fallbackLive = liveDevices.FirstOrDefault(d =>
+            !IsNonFlightDevice(d.ProductName) &&
+            (isRight ? IsRightStickName(d.ProductName) : IsLeftStickName(d.ProductName)));
+
+        return fallbackLive?.SlotIndex ?? 0;
+    }
+
+    private static int ExtractSlotFromMovementAction(XElement? movementMap, params string[] actionNames) {
+        if (movementMap == null) {
+            return 0;
+        }
+
+        var jsActiveRegex = new Regex(@"\bjs(\d+)_(\S+)", RegexOptions.Compiled);
+        foreach (var actionName in actionNames) {
+            var action = movementMap.Elements("action")
+                .FirstOrDefault(a => string.Equals((string?)a.Attribute("name"), actionName, StringComparison.OrdinalIgnoreCase));
+            var input = (string?)action?.Element("rebind")?.Attribute("input");
+            if (string.IsNullOrWhiteSpace(input)) {
+                continue;
+            }
+
+            var match = jsActiveRegex.Match(input);
+            if (match.Success && int.TryParse(match.Groups[1].Value, out var slot) && slot > 0) {
+                return slot;
+            }
+        }
+
+        return 0;
+    }
+
+    private void ApplyTransform(XDocument doc, Dictionary<int, int> optionsSwapMap, Dictionary<int, int>? rebindSwapMap = null) {
+        var effectiveRebindMap = rebindSwapMap ?? optionsSwapMap;
+        if (optionsSwapMap.Count == 0 && effectiveRebindMap.Count == 0) {
             return;
         }
 
@@ -1583,46 +1736,54 @@ public class ActionMapsXmlService : IActionMapsXmlService {
             .Where(e => string.Equals((string?)e.Attribute("type"), "joystick", StringComparison.OrdinalIgnoreCase))
             .ToList();
 
-        foreach (var opt in optionsNodes) {
-            var instAttr = opt.Attribute("instance");
-            if (instAttr != null && int.TryParse(instAttr.Value, out var inst) && swapMap.ContainsKey(inst)) {
-                instAttr.Value = $"__TEMP_JS_INSTANCE_{inst}__";
+        if (optionsSwapMap.Count > 0) {
+            foreach (var opt in optionsNodes) {
+                var instAttr = opt.Attribute("instance");
+                if (instAttr != null && int.TryParse(instAttr.Value, out var inst) && optionsSwapMap.ContainsKey(inst)) {
+                    instAttr.Value = $"__TEMP_JS_INSTANCE_{inst}__";
+                }
             }
         }
 
         var rebindNodes = doc.Descendants("rebind").ToList();
-        foreach (var rebind in rebindNodes) {
-            TransformRebindAttributes(rebind, (val) => {
-                foreach (var kv in swapMap) {
-                    val = Regex.Replace(val, $@"\bjs{kv.Key}_", $"__TEMP_JS_{kv.Key}__");
-                }
-                return val;
-            });
+        if (effectiveRebindMap.Count > 0) {
+            foreach (var rebind in rebindNodes) {
+                TransformRebindAttributes(rebind, (val) => {
+                    foreach (var kv in effectiveRebindMap) {
+                        val = Regex.Replace(val, $@"\bjs{kv.Key}_", $"__TEMP_JS_{kv.Key}__");
+                    }
+                    return val;
+                });
+            }
         }
 
         // Pass 2: Replace placeholders with final swapped slots
-        foreach (var opt in optionsNodes) {
-            var instAttr = opt.Attribute("instance");
-            if (instAttr == null) {
-                continue;
-            }
+        if (optionsSwapMap.Count > 0) {
+            foreach (var opt in optionsNodes) {
+                var instAttr = opt.Attribute("instance");
+                if (instAttr == null) {
+                    continue;
+                }
 
-            foreach (var kv in swapMap) {
-                var placeholder = $"__TEMP_JS_INSTANCE_{kv.Key}__";
-                if (instAttr.Value == placeholder) {
-                    instAttr.Value = kv.Value.ToString();
-                    break;
+                foreach (var kv in optionsSwapMap) {
+                    var placeholder = $"__TEMP_JS_INSTANCE_{kv.Key}__";
+                    if (instAttr.Value == placeholder) {
+                        instAttr.Value = kv.Value.ToString();
+                        break;
+                    }
                 }
             }
         }
 
-        foreach (var rebind in rebindNodes) {
-            TransformRebindAttributes(rebind, (val) => {
-                foreach (var kv in swapMap) {
-                    val = val.Replace($"__TEMP_JS_{kv.Key}__", $"js{kv.Value}_");
-                }
-                return val;
-            });
+        if (effectiveRebindMap.Count > 0) {
+            foreach (var rebind in rebindNodes) {
+                TransformRebindAttributes(rebind, (val) => {
+                    foreach (var kv in effectiveRebindMap) {
+                        val = val.Replace($"__TEMP_JS_{kv.Key}__", $"js{kv.Value}_");
+                    }
+                    return val;
+                });
+            }
         }
 
         if (_configService.Config.AutoEnsureFlightAxes && _configService.Config.FlightAxisMode != FlightAxisMode.PreserveOnly) {

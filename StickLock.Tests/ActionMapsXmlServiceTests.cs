@@ -912,6 +912,84 @@ public class ActionMapsXmlServiceTests : IDisposable {
         Assert.Contains(@"<rebind input=""mo1_mouse2""", xml3);
     }
 
+    [Fact]
+    public async Task SyncAsync_RepairsShiftedRebinds_WhenOptionsAlreadyMatchLiveSlots() {
+        // Simulates Star Citizen overwriting <options> to live slots (2=EVO R, 3=EVO OT L, 4=empty)
+        // after Windows shifted sticks from (3,4) to (2,3), while leaving <rebind>s on js3_ and js4_.
+        var rightGuid = Guid.Parse("0224231d-0000-0000-0000-504944564944");
+        var leftGuid = Guid.Parse("3201231d-0000-0000-0000-504944564944");
+        var kbGuid = Guid.Parse("0e803434-0000-0000-0000-504944564944");
+
+        var xmlContent = @"<ActionMaps>
+ <ActionProfiles version=""1"" optionsVersion=""2"" rebindVersion=""2"" profileName=""default"">
+  <options type=""joystick"" instance=""1"" Product=""Keychron K8 HE  {0E803434-0000-0000-0000-504944564944}""/>
+  <options type=""joystick"" instance=""2"" Product="" VKBsim Gladiator EVO R SEM FSM.GA   {0224231D-0000-0000-0000-504944564944}""/>
+  <options type=""joystick"" instance=""3"" Product="" VKBsim Gladiator EVO OT L    {3201231D-0000-0000-0000-504944564944}""/>
+  <options type=""joystick"" instance=""4""/>
+  <actionmap name=""spaceship_movement"">
+   <action name=""v_pitch""><rebind input=""js3_y""/></action>
+   <action name=""v_yaw""><rebind input=""js3_x""/></action>
+   <action name=""v_roll""><rebind input=""js3_rotz""/></action>
+   <action name=""v_strafe_lateral""><rebind input=""js4_x""/></action>
+   <action name=""v_strafe_longitudinal""><rebind input=""js4_y""/></action>
+   <action name=""v_strafe_vertical""><rebind input=""js4_rotz""/></action>
+   <action name=""v_afterburner""><rebind input=""js4_button1""/></action>
+  </actionmap>
+  <actionmap name=""spaceship_weapons"">
+   <action name=""v_weapon_preset_fire_guns0""><rebind input=""js3_button1""/></action>
+  </actionmap>
+ </ActionProfiles>
+</ActionMaps>";
+        await File.WriteAllTextAsync(_xmlPath, xmlContent);
+
+        var configService = new AppConfigService(Path.Combine(_tempDir, ".sticklock", "config.json"));
+        await configService.SetStarCitizenPathAsync(_xmlPath);
+        await configService.SetCanonicalStickAsync(2, new DirectInputDevice {
+            SlotIndex = 2,
+            ProductName = "VKBsim Gladiator EVO R SEM FSM.GA",
+            InstanceGuid = rightGuid,
+            ProductGuid = rightGuid
+        }, "Right Stick");
+        await configService.SetCanonicalStickAsync(3, new DirectInputDevice {
+            SlotIndex = 3,
+            ProductName = "VKBsim Gladiator EVO OT L",
+            InstanceGuid = leftGuid,
+            ProductGuid = leftGuid
+        }, "Left Stick");
+
+        var diService = new TestDirectInputService();
+        diService.SetDevices(new List<DirectInputDevice> {
+            new() { SlotIndex = 1, ProductName = "Keychron K8 HE", InstanceGuid = kbGuid, ProductGuid = kbGuid },
+            new() { SlotIndex = 2, ProductName = "VKBsim Gladiator EVO R SEM FSM.GA", InstanceGuid = rightGuid, ProductGuid = rightGuid },
+            new() { SlotIndex = 3, ProductName = "VKBsim Gladiator EVO OT L", InstanceGuid = leftGuid, ProductGuid = leftGuid }
+        });
+
+        var xmlService = new ActionMapsXmlService(configService, diService, new TestStarCitizenDetector(), new ActivityLogService());
+
+        var preCheck = await xmlService.CheckAlignmentAsync();
+        Assert.True(preCheck.IsMisaligned);
+        Assert.Equal(SyncStatus.NeedsSync, preCheck.Status);
+
+        var syncResult = await xmlService.SyncAsync();
+        Assert.True(syncResult.Success);
+        Assert.True(syncResult.ChangesMade);
+
+        var updatedXml = await File.ReadAllTextAsync(_xmlPath);
+        Assert.Contains(@"<rebind input=""js2_y""", updatedXml);
+        Assert.Contains(@"<rebind input=""js2_x""", updatedXml);
+        Assert.Contains(@"<rebind input=""js2_rotz""", updatedXml);
+        Assert.Contains(@"<rebind input=""js2_button1""", updatedXml);
+        Assert.Contains(@"<rebind input=""js3_x""", updatedXml);
+        Assert.Contains(@"<rebind input=""js3_y""", updatedXml);
+        Assert.Contains(@"<rebind input=""js3_rotz""", updatedXml);
+        Assert.Contains(@"<rebind input=""js3_button1""", updatedXml);
+        Assert.DoesNotContain(@"js4_", updatedXml);
+
+        var postCheck = await xmlService.CheckAlignmentAsync();
+        Assert.False(postCheck.IsMisaligned);
+        Assert.Equal(SyncStatus.Aligned, postCheck.Status);
+    }
+
     public void Dispose() {
         try {
             if (Directory.Exists(_tempDir)) {
