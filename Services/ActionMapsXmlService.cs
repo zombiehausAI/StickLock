@@ -1638,28 +1638,6 @@ public class ActionMapsXmlService : IActionMapsXmlService {
             rebindSwapMap[strafeRebindSlot] = liveLeftSlot;
         }
 
-        // Complete any remaining orphaned rebind slots (e.g. active jsX_ bindings where <options instance="X"> has no Product)
-        if (rebindSwapMap.Count > 0) {
-            var populatedOptionsSlots = doc.Descendants("options")
-                .Where(o => string.Equals((string?)o.Attribute("type"), "joystick", StringComparison.OrdinalIgnoreCase) &&
-                            !string.IsNullOrWhiteSpace((string?)o.Attribute("Product")) &&
-                            int.TryParse((string?)o.Attribute("instance"), out _))
-                .Select(o => int.Parse((string)o.Attribute("instance")!))
-                .ToHashSet();
-
-            var vacatedSlots = rebindSwapMap.Keys.Except(rebindSwapMap.Values).ToList();
-            var displacedTargets = rebindSwapMap.Values
-                .Where(target => !rebindSwapMap.ContainsKey(target) && populatedOptionsSlots.Contains(target))
-                .Distinct()
-                .ToList();
-
-            for (var i = 0; i < Math.Min(displacedTargets.Count, vacatedSlots.Count); i++) {
-                if (displacedTargets[i] != vacatedSlots[i]) {
-                    rebindSwapMap[displacedTargets[i]] = vacatedSlots[i];
-                }
-            }
-        }
-
         return rebindSwapMap;
     }
 

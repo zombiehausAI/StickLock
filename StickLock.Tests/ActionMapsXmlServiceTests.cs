@@ -938,6 +938,9 @@ public class ActionMapsXmlServiceTests : IDisposable {
   <actionmap name=""spaceship_weapons"">
    <action name=""v_weapon_preset_fire_guns0""><rebind input=""js3_button1""/></action>
   </actionmap>
+  <actionmap name=""spaceship_targeting"">
+   <action name=""v_target_lock_selected""><rebind input=""js2_button10""/></action>
+  </actionmap>
  </ActionProfiles>
 </ActionMaps>";
         await File.WriteAllTextAsync(_xmlPath, xmlContent);
@@ -983,6 +986,7 @@ public class ActionMapsXmlServiceTests : IDisposable {
         Assert.Contains(@"<rebind input=""js3_y""", updatedXml);
         Assert.Contains(@"<rebind input=""js3_rotz""", updatedXml);
         Assert.Contains(@"<rebind input=""js3_button1""", updatedXml);
+        Assert.Contains(@"<rebind input=""js2_button10""", updatedXml);
         Assert.DoesNotContain(@"js4_", updatedXml);
 
         var postCheck = await xmlService.CheckAlignmentAsync();
