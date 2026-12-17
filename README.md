@@ -99,10 +99,24 @@ dotnet run --project StickLock.csproj -- --minimized --no-window   # tray only
 dotnet test                                        # runs the full suite on Linux
 ```
 
-**Package and install** (self-contained, no .NET runtime needed)
+**Install from a release** (self-contained, no .NET runtime needed). Each release ships two Linux packages:
+
+```bash
+# RPM (Fedora, openSUSE, RHEL-family): installs to /usr/lib/sticklock, adds a `sticklock` command and menu entry
+sudo zypper install ./StickLock-v<version>-linux-x86_64.rpm      # openSUSE
+sudo dnf install ./StickLock-v<version>-linux-x86_64.rpm         # Fedora
+
+# tar.gz (any distro): per-user install, no root
+tar xf StickLock-v<version>-linux-x64.tar.gz && ./StickLock/install.sh
+```
+
+Verify downloads against `checksums.sha256`. The Linux build runs with invariant globalization, so it needs no ICU package.
+
+**Build the packages yourself**
 
 ```bash
 scripts/build-linux.sh              # -> artifacts/StickLock-v<version>-linux-x64.tar.gz
+scripts/build-rpm.sh                # -> artifacts/StickLock-v<version>-linux-x86_64.rpm (needs rpmbuild; run after build-linux.sh)
 tar xf artifacts/StickLock-v*-linux-x64.tar.gz && ./StickLock/install.sh    # per-user install, no root
 ./StickLock/install.sh --uninstall  # removes the app, keeps ~/.sticklock
 ```
@@ -155,6 +169,8 @@ v1.1.0-alpha.X         v1.1.0-beta.X          v1.1.0
 Artifacts are generated in the `artifacts/` folder:
 - `StickLock-v<version>-win-x64.zip` — Standalone portable archive.
 - `StickLock-v<version>-Setup.exe` — Windows Setup installer executable.
+- `StickLock-v<version>-linux-x64.tar.gz` — Linux self-contained tarball with a per-user `install.sh`.
+- `StickLock-v<version>-linux-x86_64.rpm` — Linux RPM package (Fedora / openSUSE / RHEL-family).
 - `checksums.sha256` — SHA256 integrity manifest.
 
 ---

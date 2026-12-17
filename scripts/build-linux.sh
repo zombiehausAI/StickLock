@@ -26,6 +26,7 @@ dotnet publish StickLock.csproj \
     --self-contained true \
     -p:IsWindowsBuild=false \
     -p:PublishSingleFile=false \
+    -p:InvariantGlobalization=true \
     -p:Version="${VERSION%%-*}" \
     -p:InformationalVersion="$VERSION" \
     -o "$STAGE"
