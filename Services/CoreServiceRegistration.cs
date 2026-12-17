@@ -12,6 +12,7 @@ public static class CoreServiceRegistration {
         services.AddSingleton<IUsbWatcherService, UsbWatcherService>();
         services.AddSingleton<IBrowserService, BrowserService>();
         services.AddSingleton<IUpdateService, UpdateService>();
+        services.AddSingleton<IControllerLayoutService, ControllerLayoutService>();
 
         // Game Plugins
         services.AddSingleton<StickLock.Plugins.GamePluginLoader>();

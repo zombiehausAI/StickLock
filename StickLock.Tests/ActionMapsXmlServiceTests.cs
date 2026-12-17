@@ -684,6 +684,316 @@ public class ActionMapsXmlServiceTests : IDisposable {
         Assert.Contains("Left Stick", leftStick.FriendlyRoleName);
     }
 
+    [Fact]
+    public async Task ApplyFlightAxisMode_IgnoresKeychronKeyboardEvenIfPitchWasMappedToJs1_AndUsesRightStick() {
+        var guidK8 = Guid.Parse("0e803434-0000-0000-0000-504944564944");
+        var guidRight = Guid.Parse("0224231d-0000-0000-0000-504944564944");
+        var guidLeft = Guid.Parse("3201231d-0000-0000-0000-504944564944");
+
+        // Pitch was erroneously mapped to Keychron js1_y
+        var xmlContent = $@"<ActionMaps>
+            <options type=""joystick"" instance=""1"" Product=""Keychron K8 HE  {{{guidK8}}}""/>
+            <options type=""joystick"" instance=""2"" Product="" VKBsim Gladiator EVO R SEM FSM.GA   {{{guidRight}}}""/>
+            <options type=""joystick"" instance=""3"" Product="" VKBsim Gladiator EVO OT L    {{{guidLeft}}}""/>
+            <actionmap name=""spaceship_movement"">
+                <action name=""v_pitch""><rebind input=""js1_y""/></action>
+            </actionmap>
+        </ActionMaps>";
+        await File.WriteAllTextAsync(_xmlPath, xmlContent);
+
+        var customConfigPath = Path.Combine(_tempDir, ".sticklock", "config.json");
+        var configService = new AppConfigService(customConfigPath);
+        await configService.SetStarCitizenPathAsync(_xmlPath);
+
+        var diService = new TestDirectInputService();
+        var detector = new TestStarCitizenDetector();
+        var logService = new ActivityLogService();
+        var xmlService = new ActionMapsXmlService(configService, diService, detector, logService);
+
+        // Detect slot: should ignore Keychron at instance 1 and find VKB Right at instance 2!
+        var detectedSlot = await xmlService.DetectFlightStickSlotFromXmlAsync();
+        Assert.Equal(2, detectedSlot);
+
+        // Explicit user designation test
+        await configService.SetDesignatedRightStickGuidAsync(guidRight.ToString());
+        var designatedSlot = await xmlService.DetectFlightStickSlotFromXmlAsync();
+        Assert.Equal(2, detectedSlot);
+
+        // Apply axes: must map to js2, NEVER js1
+        var result = await xmlService.ApplyFlightAxisModeAsync(FlightAxisMode.SpaceSim);
+        Assert.True(result.Success);
+
+        var doc = XDocument.Load(_xmlPath);
+        var pitch = doc.Descendants("action").First(a => (string?)a.Attribute("name") == "v_pitch").Element("rebind");
+        Assert.Equal("js2_y", (string?)pitch?.Attribute("input"));
+    }
+
+    [Fact]
+    public async Task GetDetailedMappingsAsync_ParsesAllButtonsAndAxes_GroupedByStick() {
+        var guidRight = Guid.Parse("0224231d-0000-0000-0000-504944564944");
+        var guidLeft = Guid.Parse("3201231d-0000-0000-0000-504944564944");
+
+        var xmlContent = $@"<ActionMaps>
+            <options type=""joystick"" instance=""1"" Product="" VKBsim Gladiator EVO R   {{{guidRight}}}""/>
+            <options type=""joystick"" instance=""2"" Product="" VKBsim Gladiator EVO OT L   {{{guidLeft}}}""/>
+            <actionmap name=""spaceship_movement"">
+                <action name=""v_pitch""><rebind input=""js1_y""/></action>
+                <action name=""v_yaw""><rebind input=""js1_x""/></action>
+                <action name=""v_space_brake""><rebind input=""js2_button3""/></action>
+            </actionmap>
+            <actionmap name=""spaceship_weapons"">
+                <action name=""v_attack1_group1""><rebind input=""js1_button1""/></action>
+            </actionmap>
+        </ActionMaps>";
+        await File.WriteAllTextAsync(_xmlPath, xmlContent);
+
+        var customConfigPath = Path.Combine(_tempDir, ".sticklock", "config.json");
+        var configService = new AppConfigService(customConfigPath);
+        await configService.SetStarCitizenPathAsync(_xmlPath);
+
+        var diService = new TestDirectInputService();
+        var detector = new TestStarCitizenDetector();
+        var logService = new ActivityLogService();
+        var xmlService = new ActionMapsXmlService(configService, diService, detector, logService);
+
+        var mappings = await xmlService.GetDetailedMappingsAsync();
+        Assert.Equal(4, mappings.Count);
+
+        // Check stick 1 has pitch, yaw, weapons
+        var stick1Binds = mappings.Where(m => m.StickInstance == 1).ToList();
+        Assert.Equal(3, stick1Binds.Count);
+        Assert.Contains(stick1Binds, b => b.DisplayInput == "Y Axis" && b.DisplayAction == "Pitch");
+        Assert.Contains(stick1Binds, b => b.DisplayInput == "Button 1" && b.DisplayAction == "Attack1 Group1");
+
+        // Check stick 2 has space brake
+        var stick2Binds = mappings.Where(m => m.StickInstance == 2).ToList();
+        Assert.Single(stick2Binds);
+        Assert.Equal("Button 3", stick2Binds[0].DisplayInput);
+        Assert.Equal("Space Brake", stick2Binds[0].DisplayAction);
+    }
+
+    [Fact]
+    public async Task SyncAsync_WhenCanonicalSticksEmpty_AutoLocksFromXmlAndSyncs() {
+        var guidRight = Guid.Parse("0224231d-0000-0000-0000-504944564944");
+        var guidLeft = Guid.Parse("3201231d-0000-0000-0000-504944564944");
+
+        var xmlContent = $@"<ActionMaps>
+            <options type=""joystick"" instance=""1"" Product="" VKBsim Gladiator EVO R   {{{guidRight}}}""/>
+            <options type=""joystick"" instance=""2"" Product="" VKBsim Gladiator EVO OT L   {{{guidLeft}}}""/>
+            <actionmap name=""spaceship_movement"">
+                <action name=""v_pitch""><rebind input=""js1_y""/></action>
+            </actionmap>
+        </ActionMaps>";
+        await File.WriteAllTextAsync(_xmlPath, xmlContent);
+
+        var customConfigPath = Path.Combine(_tempDir, ".sticklock", "config.json");
+        var configService = new AppConfigService(customConfigPath);
+        await configService.SetStarCitizenPathAsync(_xmlPath);
+        Assert.Empty(configService.Config.CanonicalSticks);
+
+        var diService = new TestDirectInputService();
+        diService.SetDevices(new List<DirectInputDevice> {
+            new() { SlotIndex = 1, ProductName = "VKBsim Gladiator EVO R", InstanceGuid = guidRight, ProductGuid = guidRight },
+            new() { SlotIndex = 2, ProductName = "VKBsim Gladiator EVO OT L", InstanceGuid = guidLeft, ProductGuid = guidLeft }
+        });
+
+        var detector = new TestStarCitizenDetector { Running = false };
+        var logService = new ActivityLogService();
+        var xmlService = new ActionMapsXmlService(configService, diService, detector, logService);
+
+        var syncResult = await xmlService.SyncAsync();
+        Assert.True(syncResult.Success);
+        // Canonical sticks should now be auto-locked!
+        Assert.Equal(2, configService.Config.CanonicalSticks.Count);
+    }
+
+    [Fact]
+    public async Task RebindActionAsync_UpdatesActionMapping_AndPersistsToXml() {
+        var xmlContent = @"<ActionMaps>
+            <actionmap name=""spaceship_movement"">
+                <action name=""v_pitch""><rebind input=""js1_y""/></action>
+            </actionmap>
+        </ActionMaps>";
+        await File.WriteAllTextAsync(_xmlPath, xmlContent);
+
+        var customConfigPath = Path.Combine(_tempDir, ".sticklock", "config.json");
+        var configService = new AppConfigService(customConfigPath);
+        await configService.SetStarCitizenPathAsync(_xmlPath);
+
+        var diService = new TestDirectInputService();
+        var detector = new TestStarCitizenDetector();
+        var logService = new ActivityLogService();
+        var xmlService = new ActionMapsXmlService(configService, diService, detector, logService);
+
+        // 1. Rebind existing action to stick 2, button 4
+        var rebindResult = await xmlService.RebindActionAsync("spaceship_movement", "v_pitch", 2, "button4");
+        Assert.True(rebindResult.Success, rebindResult.Message);
+        Assert.True(rebindResult.ChangesMade);
+
+        var updatedXml = await File.ReadAllTextAsync(_xmlPath);
+        Assert.Contains(@"<rebind input=""js2_button4""", updatedXml);
+
+        // 2. Clear binding
+        var clearResult = await xmlService.ClearRebindActionAsync("spaceship_movement", "v_pitch");
+        Assert.True(clearResult.Success);
+
+        var clearedXml = await File.ReadAllTextAsync(_xmlPath);
+        Assert.DoesNotContain("js2_button4", clearedXml);
+    }
+
+    [Fact]
+    public async Task GetDetailedMappingsAsync_ExtractsKeyboardMouseAndGamepadMappings() {
+        var xmlContent = @"<ActionMaps>
+            <actionmap name=""spaceship_movement"">
+                <action name=""v_forward""><rebind input=""kb1_w""/></action>
+                <action name=""v_fire_primary""><rebind input=""mo1_mouse1""/></action>
+                <action name=""v_boost""><rebind input=""gp1_button_a""/></action>
+            </actionmap>
+        </ActionMaps>";
+        await File.WriteAllTextAsync(_xmlPath, xmlContent);
+
+        var configService = new AppConfigService(Path.Combine(_tempDir, ".sticklock", "config.json"));
+        await configService.SetStarCitizenPathAsync(_xmlPath);
+        var xmlService = new ActionMapsXmlService(configService, new TestDirectInputService(), new TestStarCitizenDetector(), new ActivityLogService());
+
+        var mappings = await xmlService.GetDetailedMappingsAsync();
+
+        Assert.Equal(3, mappings.Count);
+
+        var kbItem = mappings.FirstOrDefault(m => m.InputCode == "kb1_w");
+        Assert.NotNull(kbItem);
+        Assert.Equal(ControllerMappingItem.KeyboardMouseSlot, kbItem.StickInstance);
+        Assert.Equal("Keyboard & Mouse", kbItem.DeviceName);
+        Assert.Equal("Key", kbItem.InputType);
+        Assert.Equal("W", kbItem.DisplayInput);
+
+        var mouseItem = mappings.FirstOrDefault(m => m.InputCode == "mo1_mouse1");
+        Assert.NotNull(mouseItem);
+        Assert.Equal(ControllerMappingItem.KeyboardMouseSlot, mouseItem.StickInstance);
+        Assert.Equal("Mouse", mouseItem.InputType);
+        Assert.Contains("Left Click", mouseItem.DisplayInput);
+
+        var gpItem = mappings.FirstOrDefault(m => m.InputCode == "gp1_button_a");
+        Assert.NotNull(gpItem);
+        Assert.Equal(ControllerMappingItem.GamepadSlot, gpItem.StickInstance);
+        Assert.Equal("Xbox Controller (Gamepad)", gpItem.DeviceName);
+        Assert.Equal("A Button", gpItem.DisplayInput);
+    }
+
+    [Fact]
+    public async Task RebindActionAsync_SupportsKeyboardMouseAndGamepad() {
+        var xmlContent = @"<ActionMaps>
+            <actionmap name=""spaceship_general"">
+                <action name=""v_eject""><rebind input=""kb1_y""/></action>
+            </actionmap>
+        </ActionMaps>";
+        await File.WriteAllTextAsync(_xmlPath, xmlContent);
+
+        var configService = new AppConfigService(Path.Combine(_tempDir, ".sticklock", "config.json"));
+        await configService.SetStarCitizenPathAsync(_xmlPath);
+        var xmlService = new ActionMapsXmlService(configService, new TestDirectInputService(), new TestStarCitizenDetector(), new ActivityLogService());
+
+        // Rebind to Keyboard space
+        var kbResult = await xmlService.RebindActionAsync("spaceship_general", "v_eject", ControllerMappingItem.KeyboardMouseSlot, "space");
+        Assert.True(kbResult.Success);
+        var xml1 = await File.ReadAllTextAsync(_xmlPath);
+        Assert.Contains(@"<rebind input=""kb1_space""", xml1);
+
+        // Rebind to Gamepad A
+        var gpResult = await xmlService.RebindActionAsync("spaceship_general", "v_eject", ControllerMappingItem.GamepadSlot, "button_a");
+        Assert.True(gpResult.Success);
+        var xml2 = await File.ReadAllTextAsync(_xmlPath);
+        Assert.Contains(@"<rebind input=""gp1_button_a""", xml2);
+
+        // Rebind to Mouse 2
+        var mouseResult = await xmlService.RebindActionAsync("spaceship_general", "v_eject", ControllerMappingItem.KeyboardMouseSlot, "mouse2");
+        Assert.True(mouseResult.Success);
+        var xml3 = await File.ReadAllTextAsync(_xmlPath);
+        Assert.Contains(@"<rebind input=""mo1_mouse2""", xml3);
+    }
+
+    [Fact]
+    public async Task SyncAsync_RepairsShiftedRebinds_WhenOptionsAlreadyMatchLiveSlots() {
+        // Simulates Star Citizen overwriting <options> to live slots (2=EVO R, 3=EVO OT L, 4=empty)
+        // after Windows shifted sticks from (3,4) to (2,3), while leaving <rebind>s on js3_ and js4_.
+        var rightGuid = Guid.Parse("0224231d-0000-0000-0000-504944564944");
+        var leftGuid = Guid.Parse("3201231d-0000-0000-0000-504944564944");
+        var kbGuid = Guid.Parse("0e803434-0000-0000-0000-504944564944");
+
+        var xmlContent = @"<ActionMaps>
+ <ActionProfiles version=""1"" optionsVersion=""2"" rebindVersion=""2"" profileName=""default"">
+  <options type=""joystick"" instance=""1"" Product=""Keychron K8 HE  {0E803434-0000-0000-0000-504944564944}""/>
+  <options type=""joystick"" instance=""2"" Product="" VKBsim Gladiator EVO R SEM FSM.GA   {0224231D-0000-0000-0000-504944564944}""/>
+  <options type=""joystick"" instance=""3"" Product="" VKBsim Gladiator EVO OT L    {3201231D-0000-0000-0000-504944564944}""/>
+  <options type=""joystick"" instance=""4""/>
+  <actionmap name=""spaceship_movement"">
+   <action name=""v_pitch""><rebind input=""js3_y""/></action>
+   <action name=""v_yaw""><rebind input=""js3_x""/></action>
+   <action name=""v_roll""><rebind input=""js3_rotz""/></action>
+   <action name=""v_strafe_lateral""><rebind input=""js4_x""/></action>
+   <action name=""v_strafe_longitudinal""><rebind input=""js4_y""/></action>
+   <action name=""v_strafe_vertical""><rebind input=""js4_rotz""/></action>
+   <action name=""v_afterburner""><rebind input=""js4_button1""/></action>
+  </actionmap>
+  <actionmap name=""spaceship_weapons"">
+   <action name=""v_weapon_preset_fire_guns0""><rebind input=""js3_button1""/></action>
+  </actionmap>
+  <actionmap name=""spaceship_targeting"">
+   <action name=""v_target_lock_selected""><rebind input=""js2_button10""/></action>
+  </actionmap>
+ </ActionProfiles>
+</ActionMaps>";
+        await File.WriteAllTextAsync(_xmlPath, xmlContent);
+
+        var configService = new AppConfigService(Path.Combine(_tempDir, ".sticklock", "config.json"));
+        await configService.SetStarCitizenPathAsync(_xmlPath);
+        await configService.SetCanonicalStickAsync(2, new DirectInputDevice {
+            SlotIndex = 2,
+            ProductName = "VKBsim Gladiator EVO R SEM FSM.GA",
+            InstanceGuid = rightGuid,
+            ProductGuid = rightGuid
+        }, "Right Stick");
+        await configService.SetCanonicalStickAsync(3, new DirectInputDevice {
+            SlotIndex = 3,
+            ProductName = "VKBsim Gladiator EVO OT L",
+            InstanceGuid = leftGuid,
+            ProductGuid = leftGuid
+        }, "Left Stick");
+
+        var diService = new TestDirectInputService();
+        diService.SetDevices(new List<DirectInputDevice> {
+            new() { SlotIndex = 1, ProductName = "Keychron K8 HE", InstanceGuid = kbGuid, ProductGuid = kbGuid },
+            new() { SlotIndex = 2, ProductName = "VKBsim Gladiator EVO R SEM FSM.GA", InstanceGuid = rightGuid, ProductGuid = rightGuid },
+            new() { SlotIndex = 3, ProductName = "VKBsim Gladiator EVO OT L", InstanceGuid = leftGuid, ProductGuid = leftGuid }
+        });
+
+        var xmlService = new ActionMapsXmlService(configService, diService, new TestStarCitizenDetector(), new ActivityLogService());
+
+        var preCheck = await xmlService.CheckAlignmentAsync();
+        Assert.True(preCheck.IsMisaligned);
+        Assert.Equal(SyncStatus.NeedsSync, preCheck.Status);
+
+        var syncResult = await xmlService.SyncAsync();
+        Assert.True(syncResult.Success);
+        Assert.True(syncResult.ChangesMade);
+
+        var updatedXml = await File.ReadAllTextAsync(_xmlPath);
+        Assert.Contains(@"<rebind input=""js2_y""", updatedXml);
+        Assert.Contains(@"<rebind input=""js2_x""", updatedXml);
+        Assert.Contains(@"<rebind input=""js2_rotz""", updatedXml);
+        Assert.Contains(@"<rebind input=""js2_button1""", updatedXml);
+        Assert.Contains(@"<rebind input=""js3_x""", updatedXml);
+        Assert.Contains(@"<rebind input=""js3_y""", updatedXml);
+        Assert.Contains(@"<rebind input=""js3_rotz""", updatedXml);
+        Assert.Contains(@"<rebind input=""js3_button1""", updatedXml);
+        Assert.Contains(@"<rebind input=""js2_button10""", updatedXml);
+        Assert.DoesNotContain(@"js4_", updatedXml);
+
+        var postCheck = await xmlService.CheckAlignmentAsync();
+        Assert.False(postCheck.IsMisaligned);
+        Assert.Equal(SyncStatus.Aligned, postCheck.Status);
+    }
+
     public void Dispose() {
         try {
             if (Directory.Exists(_tempDir)) {

@@ -133,4 +133,43 @@ public class LinuxPlatformTests : IDisposable {
         Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config"),
             WinePrefixLocator.ExpandPath("~/.config"));
     }
+
+    [Fact]
+    public void ParseCapabilityBits_ReadsMostSignificantWordFirst() {
+        if (IntPtr.Size != 8) {
+            return;
+        }
+
+        // Two 64-bit words: bits 0,1 set in the low word and bit 64 set in the high word.
+        Assert.Equal(new[] { 0, 1, 64 }, EvdevInputService.ParseCapabilityBits("1 3").ToArray());
+        Assert.Empty(EvdevInputService.ParseCapabilityBits(""));
+        Assert.Empty(EvdevInputService.ParseCapabilityBits(null));
+    }
+
+    [Fact]
+    public void FindHatAxes_UsesPositionAmongPresentAxes() {
+        if (IntPtr.Size != 8) {
+            return;
+        }
+
+        // Axes present: ABS_X(0) ABS_Y(1) ABS_Z(2) ABS_RZ(5) ABS_HAT0X(16) ABS_HAT0Y(17) -> joydev axis numbers 0..5
+        ulong mask = (1UL << 0) | (1UL << 1) | (1UL << 2) | (1UL << 5) | (1UL << 16) | (1UL << 17);
+        var file = Path.Combine(_root, "abs");
+        File.WriteAllText(file, mask.ToString("x") + "\n");
+
+        var (hatX, hatY) = EvdevInputService.FindHatAxes(file);
+        Assert.Equal(4, hatX);
+        Assert.Equal(5, hatY);
+
+        File.WriteAllText(file, ((1UL << 0) | (1UL << 1)).ToString("x") + "\n");
+        Assert.Equal((-1, -1), EvdevInputService.FindHatAxes(file));
+    }
+
+    [Fact]
+    public void InputMonitoring_StartAndStopAreSafeWithNoJoydevDevices() {
+        var service = CreateService();
+        service.StartInputMonitoring(1);
+        service.StopInputMonitoring();
+        service.StopInputMonitoring();
+    }
 }

@@ -133,6 +133,28 @@ public class ActionMapsXmlService : IActionMapsXmlService {
             }
         }
 
+        if (!check.IsMisaligned && liveDevices.Count > 0) {
+            try {
+                await using var stream = File.OpenRead(xmlPath);
+                var doc = await XDocument.LoadAsync(stream, LoadOptions.None, CancellationToken.None);
+                var optionsSwapMap = ComputeSlotSwapMap(canonical, liveDevices, xmlMappings);
+                var rebindSwapMap = ComputeRebindSwapMap(doc, canonical, liveDevices, optionsSwapMap);
+                if (rebindSwapMap.Count > 0) {
+                    check.IsMisaligned = true;
+                    foreach (var kv in rebindSwapMap) {
+                        var liveMatch = liveDevices.FirstOrDefault(d => d.SlotIndex == kv.Value);
+                        check.Mismatches.Add(new StickMismatchDetail {
+                            DeviceName = $"{liveMatch?.ProductName ?? $"Stick {kv.Value}"} (Rebinds)",
+                            XmlInstance = kv.Key,
+                            LiveWindowsSlot = kv.Value
+                        });
+                    }
+                }
+            } catch {
+                // Ignore transient XML read failures during status polling
+            }
+        }
+
         check.InGameResortCommand = await GetConsoleResortCommandAsync();
 
         if (check.IsMisaligned) {
@@ -268,27 +290,37 @@ public class ActionMapsXmlService : IActionMapsXmlService {
     }
 
     public async Task<SyncResult> SyncAsync(bool force = false) {
+        var isGameRunning = _starCitizenDetector.IsGameRunning();
+        if (isGameRunning && !force && !_configService.Config.AllowSyncWhileGameRunning) {
+            var resortCmd = await GetConsoleResortCommandAsync();
+            _logService.LogWarning(
+                "Star Citizen is running. Auto-sync skipped to avoid file lock conflict.",
+                $"Use game console (~) command: {resortCmd}");
+            return SyncResult.Fail("Star Citizen is currently running. Use in-game console resort command or enable Force Sync.", SyncStatus.StarCitizenActive);
+        }
+
+        var xmlPath = _configService.Config.StarCitizenPath;
+        if (string.IsNullOrWhiteSpace(xmlPath) || !File.Exists(xmlPath)) {
+            _logService.LogError("actionmaps.xml not found at specified path.", xmlPath ?? "Empty path");
+            return SyncResult.Fail($"File not found: {xmlPath}", SyncStatus.FileNotFound);
+        }
+
+        if (_configService.Config.CanonicalSticks.Count < 2) {
+            var xmlMappings = await GetXmlMappingsAsync();
+            if (xmlMappings.Count >= 2) {
+                _logService.LogInfo("Fewer than 2 canonical sticks configured; auto-locking sticks from detected game configuration...");
+                return await AutoLockAndAlignFromXmlAsync(force);
+            }
+
+            _logService.LogInfo("Need at least 2 canonical sticks configured to evaluate sync.", $"Configured: {_configService.Config.CanonicalSticks.Count}");
+            return SyncResult.Ok("Less than 2 flight sticks detected. Please connect your sticks or lock slots in Controllers & Slots.", changesMade: false, status: SyncStatus.Aligned);
+        }
+
         await _syncLock.WaitAsync();
         try {
-            var isGameRunning = _starCitizenDetector.IsGameRunning();
-            if (isGameRunning && !force && !_configService.Config.AllowSyncWhileGameRunning) {
-                var resortCmd = await GetConsoleResortCommandAsync();
-                _logService.LogWarning(
-                    "Star Citizen is running. Auto-sync skipped to avoid file lock conflict.",
-                    $"Use game console (~) command: {resortCmd}");
-                return SyncResult.Fail("Star Citizen is currently running. Use in-game console resort command or enable Force Sync.", SyncStatus.StarCitizenActive);
-            }
-
-            var xmlPath = _configService.Config.StarCitizenPath;
-            if (string.IsNullOrWhiteSpace(xmlPath) || !File.Exists(xmlPath)) {
-                _logService.LogError("actionmaps.xml not found at specified path.", xmlPath ?? "Empty path");
-                return SyncResult.Fail($"File not found: {xmlPath}", SyncStatus.FileNotFound);
-            }
-
             var canonical = _configService.Config.CanonicalSticks;
             if (canonical.Count < 2) {
-                _logService.LogInfo("Need at least 2 canonical sticks configured to evaluate sync.", $"Configured: {canonical.Count}");
-                return SyncResult.Ok("Less than 2 sticks configured. Nothing to sync.", changesMade: false, status: SyncStatus.Aligned);
+                return SyncResult.Ok("Less than 2 flight sticks configured. Nothing to sync.", changesMade: false, status: SyncStatus.Aligned);
             }
 
             var liveDevices = await _directInputService.RefreshDevicesAsync();
@@ -317,19 +349,20 @@ public class ActionMapsXmlService : IActionMapsXmlService {
 
             foreach (var targetXml in targetPaths) {
                 var targetMappings = await ParseXmlMappingsFromFileAsync(targetXml);
-                var swapMap = ComputeSlotSwapMap(canonical, liveDevices, targetMappings);
-                if (swapMap.Count == 0) {
+                var optionsSwapMap = ComputeSlotSwapMap(canonical, liveDevices, targetMappings);
+                var doc = await Task.Run(() => XDocument.Load(targetXml));
+                var rebindSwapMap = ComputeRebindSwapMap(doc, canonical, liveDevices, optionsSwapMap);
+                if (optionsSwapMap.Count == 0 && rebindSwapMap.Count == 0) {
                     continue;
                 }
 
                 if (string.Equals(targetXml, xmlPath, StringComparison.OrdinalIgnoreCase)) {
-                    primarySwapMap = swapMap;
+                    primarySwapMap = rebindSwapMap.Count > 0 ? rebindSwapMap : optionsSwapMap;
                 }
 
                 var bPath = await Task.Run(() => {
                     var backup = CreateBackup(targetXml);
-                    var doc = XDocument.Load(targetXml);
-                    ApplyTransform(doc, swapMap);
+                    ApplyTransform(doc, optionsSwapMap, rebindSwapMap);
                     doc.Save(targetXml);
 
                     if (string.Equals(targetXml, xmlPath, StringComparison.OrdinalIgnoreCase)) {
@@ -501,16 +534,33 @@ public class ActionMapsXmlService : IActionMapsXmlService {
         }
     }
 
-    private string? ResolveMappingsDirectoryForXml(string xmlPath) {
+    /// <summary>
+    /// Maps .../USER/Client/0/Profiles/default/actionmaps.xml to .../USER/Client/0/Controls/Mappings. Returns null
+    /// unless the file really sits in that layout, so a stray actionmaps.xml can never cause writes elsewhere
+    /// (e.g. at the filesystem root).
+    /// </summary>
+    private static string? TryGetControlsMappingsDir(string? xmlPath) {
         try {
-            var profilesDefaultDir = Path.GetDirectoryName(xmlPath);
-            var profilesDir = Path.GetDirectoryName(profilesDefaultDir);
-            var clientZeroDir = Path.GetDirectoryName(profilesDir);
-            if (!string.IsNullOrWhiteSpace(clientZeroDir)) {
-                return Path.Combine(clientZeroDir, "Controls", "Mappings");
+            if (string.IsNullOrWhiteSpace(xmlPath)) {
+                return null;
             }
-        } catch { }
-        return GetStarCitizenMappingsDirectory();
+
+            var defaultDir = new DirectoryInfo(Path.GetFullPath(xmlPath)).Parent;       // .../Profiles/default
+            var profilesDir = defaultDir?.Parent;                                       // .../Profiles
+            var clientZeroDir = profilesDir?.Parent;                                    // .../Client/0
+            if (defaultDir == null || profilesDir == null || clientZeroDir == null
+                || !profilesDir.Name.Equals("Profiles", StringComparison.OrdinalIgnoreCase)) {
+                return null;
+            }
+
+            return Path.Combine(clientZeroDir.FullName, "Controls", "Mappings");
+        } catch {
+            return null;
+        }
+    }
+
+    private string? ResolveMappingsDirectoryForXml(string xmlPath) {
+        return TryGetControlsMappingsDir(xmlPath) ?? GetStarCitizenMappingsDirectory();
     }
 
     private static string ResolveChannelLabel(string xmlPath) {
@@ -736,32 +786,458 @@ public class ActionMapsXmlService : IActionMapsXmlService {
         }
     }
 
+    public async Task<IReadOnlyList<ControllerMappingItem>> GetDetailedMappingsAsync(string? filePath = null) {
+        filePath ??= _configService.Config.StarCitizenPath;
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) {
+            return Array.Empty<ControllerMappingItem>();
+        }
+
+        try {
+            return await Task.Run(async () => {
+                await using var stream = File.OpenRead(filePath);
+                var doc = await XDocument.LoadAsync(stream, LoadOptions.None, CancellationToken.None);
+
+                var deviceLookup = new Dictionary<int, (string Name, string Guid)>();
+                foreach (var opt in doc.Descendants("options").Where(o => (string?)o.Attribute("type") == "joystick")) {
+                    var instStr = (string?)opt.Attribute("instance") ?? "";
+                    if (int.TryParse(instStr, out var inst)) {
+                        var prod = (string?)opt.Attribute("Product") ?? $"Joystick {inst}";
+                        var guid = string.Empty;
+                        var guidMatch = GuidRegex.Match(prod);
+                        if (guidMatch.Success) {
+                            guid = guidMatch.Value.Trim('{', '}');
+                            prod = prod.Replace(guidMatch.Value, "").Trim();
+                        }
+                        deviceLookup[inst] = (prod.Trim(), guid);
+                    }
+                }
+
+                var items = new List<ControllerMappingItem>();
+                var jsInputRegex = new Regex(@"^js(\d+)_(.+)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+                var kbInputRegex = new Regex(@"^kb\d*_(.+)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+                var mouseInputRegex = new Regex(@"^(?:mo\d*_|mouse_)(.+)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+                var gpInputRegex = new Regex(@"^gp\d*_(.+)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+                foreach (var map in doc.Descendants("actionmap")) {
+                    var mapName = (string?)map.Attribute("name") ?? "general";
+                    var displayCategory = FormatActionMapCategory(mapName);
+
+                    foreach (var action in map.Elements("action")) {
+                        var actionName = (string?)action.Attribute("name") ?? "";
+                        var displayAction = FormatActionName(actionName);
+
+                        foreach (var rebind in action.Elements("rebind")) {
+                            var input = (string?)rebind.Attribute("input") ?? "";
+                            if (string.IsNullOrWhiteSpace(input)) {
+                                continue;
+                            }
+
+                            var jsMatch = jsInputRegex.Match(input);
+                            if (jsMatch.Success && int.TryParse(jsMatch.Groups[1].Value, out var stickInst)) {
+                                var rawInput = jsMatch.Groups[2].Value;
+                                var (inputType, displayInput) = FormatInputTypeAndDisplay(rawInput);
+
+                                var devName = deviceLookup.TryGetValue(stickInst, out var devInfo)
+                                    ? devInfo.Name
+                                    : $"Joystick #{stickInst}";
+                                var devGuid = devInfo.Guid ?? string.Empty;
+
+                                items.Add(new ControllerMappingItem {
+                                    StickInstance = stickInst,
+                                    DeviceName = devName,
+                                    DeviceGuid = devGuid,
+                                    DeviceCategory = "Joystick",
+                                    InputCode = input,
+                                    InputType = inputType,
+                                    DisplayInput = displayInput,
+                                    ActionMap = mapName,
+                                    ActionName = actionName,
+                                    DisplayCategory = displayCategory,
+                                    DisplayAction = displayAction,
+                                    IsInverted = (string?)rebind.Attribute("invert") == "1",
+                                    MultiTap = (string?)rebind.Attribute("multiTap") == "2" ? "Double Tap" : ""
+                                });
+                                continue;
+                            }
+
+                            var kbMatch = kbInputRegex.Match(input);
+                            if (kbMatch.Success) {
+                                var rawKey = kbMatch.Groups[1].Value;
+                                items.Add(new ControllerMappingItem {
+                                    StickInstance = ControllerMappingItem.KeyboardMouseSlot,
+                                    DeviceName = "Keyboard & Mouse",
+                                    DeviceCategory = "KeyboardMouse",
+                                    InputCode = input,
+                                    InputType = "Key",
+                                    DisplayInput = FormatKeyDisplay(rawKey),
+                                    ActionMap = mapName,
+                                    ActionName = actionName,
+                                    DisplayCategory = displayCategory,
+                                    DisplayAction = displayAction,
+                                    IsInverted = (string?)rebind.Attribute("invert") == "1",
+                                    MultiTap = (string?)rebind.Attribute("multiTap") == "2" ? "Double Tap" : ""
+                                });
+                                continue;
+                            }
+
+                            var moMatch = mouseInputRegex.Match(input);
+                            if (moMatch.Success) {
+                                var rawMouse = moMatch.Groups[1].Value;
+                                items.Add(new ControllerMappingItem {
+                                    StickInstance = ControllerMappingItem.KeyboardMouseSlot,
+                                    DeviceName = "Keyboard & Mouse",
+                                    DeviceCategory = "KeyboardMouse",
+                                    InputCode = input,
+                                    InputType = "Mouse",
+                                    DisplayInput = FormatMouseDisplay(rawMouse),
+                                    ActionMap = mapName,
+                                    ActionName = actionName,
+                                    DisplayCategory = displayCategory,
+                                    DisplayAction = displayAction,
+                                    IsInverted = (string?)rebind.Attribute("invert") == "1",
+                                    MultiTap = (string?)rebind.Attribute("multiTap") == "2" ? "Double Tap" : ""
+                                });
+                                continue;
+                            }
+
+                            var gpMatch = gpInputRegex.Match(input);
+                            if (gpMatch.Success) {
+                                var rawGp = gpMatch.Groups[1].Value;
+                                items.Add(new ControllerMappingItem {
+                                    StickInstance = ControllerMappingItem.GamepadSlot,
+                                    DeviceName = "Xbox Controller (Gamepad)",
+                                    DeviceCategory = "Gamepad",
+                                    InputCode = input,
+                                    InputType = "Gamepad",
+                                    DisplayInput = FormatGamepadDisplay(rawGp),
+                                    ActionMap = mapName,
+                                    ActionName = actionName,
+                                    DisplayCategory = displayCategory,
+                                    DisplayAction = displayAction,
+                                    IsInverted = (string?)rebind.Attribute("invert") == "1",
+                                    MultiTap = (string?)rebind.Attribute("multiTap") == "2" ? "Double Tap" : ""
+                                });
+                            }
+                        }
+                    }
+                }
+
+                return (IReadOnlyList<ControllerMappingItem>)items
+                    .OrderBy(i => i.StickInstance)
+                    .ThenBy(i => i.DisplayCategory)
+                    .ThenBy(i => i.DisplayAction)
+                    .ToList();
+            });
+        } catch (Exception ex) {
+            _logService.LogError($"Failed to parse detailed mappings from {filePath}: {ex.Message}");
+            return Array.Empty<ControllerMappingItem>();
+        }
+    }
+
+    public async Task<SyncResult> RebindActionAsync(string actionMapName, string actionName, int stickSlot, string inputCode) {
+        if (string.IsNullOrWhiteSpace(actionMapName) || string.IsNullOrWhiteSpace(actionName)) {
+            return SyncResult.Fail("Action map and action name are required.");
+        }
+
+        var xmlPath = _configService.Config.StarCitizenPath;
+        if (string.IsNullOrWhiteSpace(xmlPath) || !File.Exists(xmlPath)) {
+            return SyncResult.Fail("Star Citizen actionmaps.xml not found.");
+        }
+
+        await _syncLock.WaitAsync();
+        try {
+            CreateBackup(xmlPath);
+
+            var doc = await Task.Run(() => XDocument.Load(xmlPath));
+            var root = doc.Element("ActionMaps");
+            if (root == null) {
+                return SyncResult.Fail("Invalid actionmaps.xml: Missing root <ActionMaps> element.");
+            }
+
+            var map = root.Elements("actionmap")
+                .FirstOrDefault(m => string.Equals((string?)m.Attribute("name"), actionMapName, StringComparison.OrdinalIgnoreCase));
+
+            if (map == null) {
+                map = new XElement("actionmap", new XAttribute("name", actionMapName));
+                root.Add(map);
+            }
+
+            var action = map.Elements("action")
+                .FirstOrDefault(a => string.Equals((string?)a.Attribute("name"), actionName, StringComparison.OrdinalIgnoreCase));
+
+            if (action == null) {
+                action = new XElement("action", new XAttribute("name", actionName));
+                map.Add(action);
+            }
+
+            // Normalize input string based on target device
+            var cleanInput = inputCode.Trim();
+            string fullInputStr;
+            string targetDeviceLabel;
+            XElement? existingRebind;
+
+            if (stickSlot == ControllerMappingItem.KeyboardMouseSlot) {
+                var clean = cleanInput;
+                if (clean.StartsWith("kb1_", StringComparison.OrdinalIgnoreCase)) {
+                    clean = clean[4..];
+                } else if (clean.StartsWith("mo1_", StringComparison.OrdinalIgnoreCase)) {
+                    clean = clean[4..];
+                }
+
+                if (clean.StartsWith("mouse", StringComparison.OrdinalIgnoreCase) || clean.StartsWith("wheel", StringComparison.OrdinalIgnoreCase) || clean.StartsWith("maxis", StringComparison.OrdinalIgnoreCase)) {
+                    fullInputStr = clean.StartsWith("mo1_", StringComparison.OrdinalIgnoreCase) ? clean : $"mo1_{clean}";
+                    targetDeviceLabel = "Mouse";
+                } else {
+                    fullInputStr = $"kb1_{clean}";
+                    targetDeviceLabel = "Keyboard";
+                }
+
+                existingRebind = action.Elements("rebind")
+                    .FirstOrDefault(r => {
+                        var inp = (string?)r.Attribute("input") ?? "";
+                        return inp.StartsWith("kb", StringComparison.OrdinalIgnoreCase) || inp.StartsWith("mo", StringComparison.OrdinalIgnoreCase) || inp.StartsWith("mouse", StringComparison.OrdinalIgnoreCase);
+                    });
+            } else if (stickSlot == ControllerMappingItem.GamepadSlot) {
+                var clean = cleanInput;
+                if (clean.StartsWith("gp1_", StringComparison.OrdinalIgnoreCase) || clean.StartsWith("gp_", StringComparison.OrdinalIgnoreCase)) {
+                    var uIdx = clean.IndexOf('_');
+                    clean = clean[(uIdx + 1)..];
+                }
+                fullInputStr = $"gp1_{clean}";
+                targetDeviceLabel = "Xbox Controller";
+
+                existingRebind = action.Elements("rebind")
+                    .FirstOrDefault(r => ((string?)r.Attribute("input") ?? "").StartsWith("gp", StringComparison.OrdinalIgnoreCase));
+            } else {
+                var clean = cleanInput;
+                if (clean.StartsWith("js", StringComparison.OrdinalIgnoreCase) && clean.Contains('_')) {
+                    var underscoreIdx = clean.IndexOf('_');
+                    clean = clean[(underscoreIdx + 1)..];
+                }
+                fullInputStr = $"js{stickSlot}_{clean}";
+                targetDeviceLabel = $"Stick {stickSlot}";
+
+                existingRebind = action.Elements("rebind")
+                    .FirstOrDefault(r => ((string?)r.Attribute("input") ?? "").StartsWith("js", StringComparison.OrdinalIgnoreCase));
+            }
+
+            if (existingRebind != null) {
+                existingRebind.SetAttributeValue("input", fullInputStr);
+            } else {
+                action.Add(new XElement("rebind", new XAttribute("input", fullInputStr)));
+            }
+
+            await Task.Run(() => doc.Save(xmlPath));
+
+            // Also mirror to active layout if auto deploy enabled
+            if (_configService.Config.AutoDeployToMappingsFolder) {
+                var mappingsDir = GetStarCitizenMappingsDirectory();
+                if (!string.IsNullOrWhiteSpace(mappingsDir)) {
+                    Directory.CreateDirectory(mappingsDir);
+                    File.Copy(xmlPath, Path.Combine(mappingsDir, "layout_StickLock_Active.xml"), overwrite: true);
+                }
+            }
+
+            _logService.LogSuccess($"Rebound [{actionName}] -> {fullInputStr}");
+            return SyncResult.Ok($"Rebound {actionName} to {targetDeviceLabel} ({cleanInput})", changesMade: true, status: SyncStatus.Aligned);
+        } catch (Exception ex) {
+            _logService.LogError($"Failed to rebind action {actionName}: {ex.Message}");
+            return SyncResult.Fail($"Failed to rebind action: {ex.Message}");
+        } finally {
+            _syncLock.Release();
+        }
+    }
+
+    public async Task<SyncResult> ClearRebindActionAsync(string actionMapName, string actionName) {
+        if (string.IsNullOrWhiteSpace(actionMapName) || string.IsNullOrWhiteSpace(actionName)) {
+            return SyncResult.Fail("Action map and action name are required.");
+        }
+
+        var xmlPath = _configService.Config.StarCitizenPath;
+        if (string.IsNullOrWhiteSpace(xmlPath) || !File.Exists(xmlPath)) {
+            return SyncResult.Fail("Star Citizen actionmaps.xml not found.");
+        }
+
+        await _syncLock.WaitAsync();
+        try {
+            CreateBackup(xmlPath);
+
+            var doc = await Task.Run(() => XDocument.Load(xmlPath));
+            var root = doc.Element("ActionMaps");
+            if (root == null) {
+                return SyncResult.Fail("Invalid actionmaps.xml: Missing root <ActionMaps> element.");
+            }
+
+            var map = root.Elements("actionmap")
+                .FirstOrDefault(m => string.Equals((string?)m.Attribute("name"), actionMapName, StringComparison.OrdinalIgnoreCase));
+
+            if (map != null) {
+                var action = map.Elements("action")
+                    .FirstOrDefault(a => string.Equals((string?)a.Attribute("name"), actionName, StringComparison.OrdinalIgnoreCase));
+
+                if (action != null) {
+                    var jsRebinds = action.Elements("rebind")
+                        .Where(r => ((string?)r.Attribute("input") ?? "").StartsWith("js", StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+
+                    foreach (var r in jsRebinds) {
+                        r.Remove();
+                    }
+
+                    if (!action.HasElements && !action.HasAttributes) {
+                        action.Remove();
+                    }
+                }
+            }
+
+            await Task.Run(() => doc.Save(xmlPath));
+
+            if (_configService.Config.AutoDeployToMappingsFolder) {
+                var mappingsDir = GetStarCitizenMappingsDirectory();
+                if (!string.IsNullOrWhiteSpace(mappingsDir)) {
+                    Directory.CreateDirectory(mappingsDir);
+                    File.Copy(xmlPath, Path.Combine(mappingsDir, "layout_StickLock_Active.xml"), overwrite: true);
+                }
+            }
+
+            _logService.LogSuccess($"Cleared binding for [{actionName}]");
+            return SyncResult.Ok($"Cleared binding for {actionName}", changesMade: true, status: SyncStatus.Aligned);
+        } catch (Exception ex) {
+            _logService.LogError($"Failed to clear binding for {actionName}: {ex.Message}");
+            return SyncResult.Fail($"Failed to clear binding: {ex.Message}");
+        } finally {
+            _syncLock.Release();
+        }
+    }
+
+    private static (string Type, string Display) FormatInputTypeAndDisplay(string rawInput) {
+        var lower = rawInput.ToLowerInvariant();
+        if (lower.StartsWith("button")) {
+            var num = lower.Replace("button", "").Trim();
+            return ("Button", $"Button {num}");
+        }
+        if (lower.StartsWith("hat")) {
+            var parts = lower.Split('_');
+            var hatNum = parts[0].Replace("hat", "");
+            var dir = parts.Length > 1 ? char.ToUpper(parts[1][0]) + parts[1][1..] : "Press";
+            return ("Hat", $"Hat {hatNum} {dir}");
+        }
+        if (lower == "x") return ("Axis", "X Axis");
+        if (lower == "y") return ("Axis", "Y Axis");
+        if (lower == "z") return ("Axis", "Z Axis");
+        if (lower == "rotx") return ("Axis", "RotX Axis");
+        if (lower == "roty") return ("Axis", "RotY Axis");
+        if (lower == "rotz") return ("Axis", "Twist (RotZ)");
+        if (lower == "throttle") return ("Axis", "Throttle Axis");
+        if (lower.StartsWith("slider")) return ("Axis", $"Slider {lower.Replace("slider", "")}");
+
+        return ("Input", rawInput);
+    }
+
+    private static string FormatKeyDisplay(string rawKey) {
+        var lower = rawKey.ToLowerInvariant();
+        return lower switch {
+            "space" => "Spacebar",
+            "lctrl" => "Left Ctrl",
+            "rctrl" => "Right Ctrl",
+            "lshift" => "Left Shift",
+            "rshift" => "Right Shift",
+            "lalt" => "Left Alt",
+            "ralt" => "Right Alt",
+            "capslock" => "Caps Lock",
+            "tab" => "Tab",
+            "enter" => "Enter",
+            "backspace" => "Backspace",
+            "escape" => "Esc",
+            "pageup" => "Page Up",
+            "pagedown" => "Page Down",
+            _ => rawKey.Length == 1 ? rawKey.ToUpperInvariant() : char.ToUpper(rawKey[0]) + rawKey[1..]
+        };
+    }
+
+    private static string FormatMouseDisplay(string rawMouse) {
+        var lower = rawMouse.ToLowerInvariant();
+        return lower switch {
+            "mouse1" or "button1" => "Left Click (Mouse 1)",
+            "mouse2" or "button2" => "Right Click (Mouse 2)",
+            "mouse3" or "button3" => "Middle Click (Mouse 3)",
+            "mouse4" or "button4" => "Thumb 1 (Mouse 4)",
+            "mouse5" or "button5" => "Thumb 2 (Mouse 5)",
+            "wheel_up" or "mwheelup" => "Wheel Scroll UP",
+            "wheel_down" or "mwheeldown" => "Wheel Scroll DOWN",
+            "maxis_x" or "x" => "Mouse X (Yaw)",
+            "maxis_y" or "y" => "Mouse Y (Pitch)",
+            _ => rawMouse
+        };
+    }
+
+    private static string FormatGamepadDisplay(string rawGp) {
+        var lower = rawGp.ToLowerInvariant();
+        return lower switch {
+            "button_a" or "a" => "A Button",
+            "button_b" or "b" => "B Button",
+            "button_x" or "x" => "X Button",
+            "button_y" or "y" => "Y Button",
+            "shoulderl" or "lb" => "Left Bumper (LB)",
+            "shoulderr" or "rb" => "Right Bumper (RB)",
+            "triggerl" or "lt" or "triggerl_val" => "Left Trigger (LT)",
+            "triggerr" or "rt" or "triggerr_val" => "Right Trigger (RT)",
+            "dpad_up" => "D-Pad UP",
+            "dpad_down" => "D-Pad DOWN",
+            "dpad_left" => "D-Pad LEFT",
+            "dpad_right" => "D-Pad RIGHT",
+            "thumble" or "ls" => "Left Stick Click (LS)",
+            "thumbr" or "rs" => "Right Stick Click (RS)",
+            "thumblx" => "Left Stick X",
+            "thumbly" => "Left Stick Y",
+            "thumbrx" => "Right Stick X",
+            "thumbry" => "Right Stick Y",
+            "back" or "view" => "View / Back Button",
+            "start" or "menu" => "Menu / Start Button",
+            _ => rawGp
+        };
+    }
+
+    private static string FormatActionMapCategory(string rawMap) {
+        return rawMap.ToLowerInvariant() switch {
+            "spaceship_movement" => "Flight Movement",
+            "spaceship_weapons" => "Flight Weapons",
+            "spaceship_missiles" => "Flight Missiles",
+            "spaceship_targeting" => "Flight Targeting",
+            "spaceship_general" => "Flight General",
+            "spaceship_view" => "Flight View & Camera",
+            "spaceship_power" => "Power & Shields",
+            "spaceship_quantum" => "Quantum Travel",
+            "spaceship_radar" => "Radar & Ping",
+            "spaceship_mining" => "Mining & Salvage",
+            "vehicle_driver" => "Ground Vehicles: Driving",
+            "vehicle_general" => "Ground Vehicles: General",
+            "seat_general" => "Cockpit & Seat",
+            "lights_power" => "Systems & Lights",
+            _ => CapitalizeWords(rawMap.Replace("_", " "))
+        };
+    }
+
+    private static string FormatActionName(string rawAction) {
+        if (rawAction.StartsWith("v_")) {
+            rawAction = rawAction[2..];
+        }
+        return CapitalizeWords(rawAction.Replace("_", " "));
+    }
+
+    private static string CapitalizeWords(string text) {
+        if (string.IsNullOrWhiteSpace(text)) return text;
+        var words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return string.Join(" ", words.Select(w => char.ToUpper(w[0]) + (w.Length > 1 ? w[1..] : "")));
+    }
+
     public string? GetStarCitizenMappingsDirectory() {
         var xmlPath = _configService.Config.StarCitizenPath;
         if (string.IsNullOrWhiteSpace(xmlPath)) {
             return null;
         }
 
-        try {
-            var defaultDir = Path.GetDirectoryName(xmlPath);
-            if (string.IsNullOrWhiteSpace(defaultDir)) {
-                return null;
-            }
-
-            var profilesDir = Path.GetDirectoryName(defaultDir);
-            if (string.IsNullOrWhiteSpace(profilesDir)) {
-                return null;
-            }
-
-            var clientZeroDir = Path.GetDirectoryName(profilesDir);
-            if (string.IsNullOrWhiteSpace(clientZeroDir)) {
-                return null;
-            }
-
-            return Path.Combine(clientZeroDir, "Controls", "Mappings");
-        } catch {
-            return null;
-        }
+        return TryGetControlsMappingsDir(xmlPath);
     }
 
     public IReadOnlyList<string> GetStarCitizenCustomMappings() {
@@ -868,11 +1344,22 @@ public class ActionMapsXmlService : IActionMapsXmlService {
         }
 
         try {
+            var liveDevices = await _directInputService.RefreshDevicesAsync();
+            var canonical = _configService.Config.CanonicalSticks;
+            var sourceMappings = await ParseXmlMappingsFromFileAsync(sourcePath);
+
             await Task.Run(() => {
+                var doc = XDocument.Load(sourcePath);
+                var optionsSwapMap = ComputeSlotSwapMap(canonical, liveDevices, sourceMappings);
+                var rebindSwapMap = ComputeRebindSwapMap(doc, canonical, liveDevices, optionsSwapMap);
+                if (optionsSwapMap.Count > 0 || rebindSwapMap.Count > 0) {
+                    ApplyTransform(doc, optionsSwapMap, rebindSwapMap);
+                }
+
                 foreach (var dir in targetDirs) {
                     Directory.CreateDirectory(dir);
                     var destPath = Path.Combine(dir, profileFileName);
-                    File.Copy(sourcePath, destPath, overwrite: true);
+                    doc.Save(destPath);
                 }
             });
 
@@ -1118,8 +1605,105 @@ public class ActionMapsXmlService : IActionMapsXmlService {
         return swapMap;
     }
 
-    private void ApplyTransform(XDocument doc, Dictionary<int, int> swapMap) {
-        if (swapMap.Count == 0) {
+    private Dictionary<int, int> ComputeRebindSwapMap(
+        XDocument doc,
+        List<CanonicalStick> canonical,
+        IReadOnlyList<DirectInputDevice> liveDevices,
+        Dictionary<int, int> optionsSwapMap) {
+        if (optionsSwapMap.Count > 0) {
+            return new Dictionary<int, int>(optionsSwapMap);
+        }
+
+        var rebindSwapMap = new Dictionary<int, int>();
+        if (liveDevices.Count == 0) {
+            return rebindSwapMap;
+        }
+
+        var movementMap = doc.Descendants("actionmap")
+            .FirstOrDefault(e => string.Equals((string?)e.Attribute("name"), "spaceship_movement", StringComparison.OrdinalIgnoreCase));
+
+        var flightRebindSlot = ExtractSlotFromMovementAction(movementMap, "v_pitch", "v_yaw", "v_roll");
+        var strafeRebindSlot = ExtractSlotFromMovementAction(movementMap, "v_strafe_lateral", "v_strafe_longitudinal", "v_strafe_vertical");
+
+        var liveRightSlot = ResolveLiveRoleSlot(canonical, liveDevices, isRight: true);
+        var liveLeftSlot = ResolveLiveRoleSlot(canonical, liveDevices, isRight: false);
+
+        if (flightRebindSlot > 0 && liveRightSlot > 0 && flightRebindSlot != liveRightSlot) {
+            rebindSwapMap[flightRebindSlot] = liveRightSlot;
+        }
+
+        if (strafeRebindSlot > 0 && liveLeftSlot > 0 && strafeRebindSlot != liveLeftSlot) {
+            rebindSwapMap[strafeRebindSlot] = liveLeftSlot;
+        }
+
+        return rebindSwapMap;
+    }
+
+    private int ResolveLiveRoleSlot(List<CanonicalStick> canonical, IReadOnlyList<DirectInputDevice> liveDevices, bool isRight) {
+        var designatedGuid = isRight
+            ? _configService.Config.DesignatedRightStickGuid
+            : _configService.Config.DesignatedLeftStickGuid;
+
+        if (!string.IsNullOrWhiteSpace(designatedGuid) && !designatedGuid.Equals("auto", StringComparison.OrdinalIgnoreCase)) {
+            if (Guid.TryParse(designatedGuid, out var parsedGuid)) {
+                var liveByDesignated = liveDevices.FirstOrDefault(d => d.InstanceGuid == parsedGuid || d.ProductGuid == parsedGuid);
+                if (liveByDesignated != null) {
+                    return liveByDesignated.SlotIndex;
+                }
+            }
+        }
+
+        foreach (var stick in canonical) {
+            var matchesRole = isRight
+                ? (stick.FriendlyRoleName.Contains("Right", StringComparison.OrdinalIgnoreCase) ||
+                   stick.FriendlyRoleName.Contains("Flight", StringComparison.OrdinalIgnoreCase) ||
+                   IsRightStickName(stick.ProductName))
+                : (stick.FriendlyRoleName.Contains("Left", StringComparison.OrdinalIgnoreCase) ||
+                   stick.FriendlyRoleName.Contains("Strafe", StringComparison.OrdinalIgnoreCase) ||
+                   stick.FriendlyRoleName.Contains("Throttle", StringComparison.OrdinalIgnoreCase) ||
+                   IsLeftStickName(stick.ProductName));
+
+            if (matchesRole) {
+                var live = liveDevices.FirstOrDefault(d => IsStickMatch(stick, d));
+                if (live != null) {
+                    return live.SlotIndex;
+                }
+            }
+        }
+
+        var fallbackLive = liveDevices.FirstOrDefault(d =>
+            !IsNonFlightDevice(d.ProductName) &&
+            (isRight ? IsRightStickName(d.ProductName) : IsLeftStickName(d.ProductName)));
+
+        return fallbackLive?.SlotIndex ?? 0;
+    }
+
+    private static int ExtractSlotFromMovementAction(XElement? movementMap, params string[] actionNames) {
+        if (movementMap == null) {
+            return 0;
+        }
+
+        var jsActiveRegex = new Regex(@"\bjs(\d+)_(\S+)", RegexOptions.Compiled);
+        foreach (var actionName in actionNames) {
+            var action = movementMap.Elements("action")
+                .FirstOrDefault(a => string.Equals((string?)a.Attribute("name"), actionName, StringComparison.OrdinalIgnoreCase));
+            var input = (string?)action?.Element("rebind")?.Attribute("input");
+            if (string.IsNullOrWhiteSpace(input)) {
+                continue;
+            }
+
+            var match = jsActiveRegex.Match(input);
+            if (match.Success && int.TryParse(match.Groups[1].Value, out var slot) && slot > 0) {
+                return slot;
+            }
+        }
+
+        return 0;
+    }
+
+    private void ApplyTransform(XDocument doc, Dictionary<int, int> optionsSwapMap, Dictionary<int, int>? rebindSwapMap = null) {
+        var effectiveRebindMap = rebindSwapMap ?? optionsSwapMap;
+        if (optionsSwapMap.Count == 0 && effectiveRebindMap.Count == 0) {
             return;
         }
 
@@ -1128,46 +1712,54 @@ public class ActionMapsXmlService : IActionMapsXmlService {
             .Where(e => string.Equals((string?)e.Attribute("type"), "joystick", StringComparison.OrdinalIgnoreCase))
             .ToList();
 
-        foreach (var opt in optionsNodes) {
-            var instAttr = opt.Attribute("instance");
-            if (instAttr != null && int.TryParse(instAttr.Value, out var inst) && swapMap.ContainsKey(inst)) {
-                instAttr.Value = $"__TEMP_JS_INSTANCE_{inst}__";
+        if (optionsSwapMap.Count > 0) {
+            foreach (var opt in optionsNodes) {
+                var instAttr = opt.Attribute("instance");
+                if (instAttr != null && int.TryParse(instAttr.Value, out var inst) && optionsSwapMap.ContainsKey(inst)) {
+                    instAttr.Value = $"__TEMP_JS_INSTANCE_{inst}__";
+                }
             }
         }
 
         var rebindNodes = doc.Descendants("rebind").ToList();
-        foreach (var rebind in rebindNodes) {
-            TransformRebindAttributes(rebind, (val) => {
-                foreach (var kv in swapMap) {
-                    val = Regex.Replace(val, $@"\bjs{kv.Key}_", $"__TEMP_JS_{kv.Key}__");
-                }
-                return val;
-            });
+        if (effectiveRebindMap.Count > 0) {
+            foreach (var rebind in rebindNodes) {
+                TransformRebindAttributes(rebind, (val) => {
+                    foreach (var kv in effectiveRebindMap) {
+                        val = Regex.Replace(val, $@"\bjs{kv.Key}_", $"__TEMP_JS_{kv.Key}__");
+                    }
+                    return val;
+                });
+            }
         }
 
         // Pass 2: Replace placeholders with final swapped slots
-        foreach (var opt in optionsNodes) {
-            var instAttr = opt.Attribute("instance");
-            if (instAttr == null) {
-                continue;
-            }
+        if (optionsSwapMap.Count > 0) {
+            foreach (var opt in optionsNodes) {
+                var instAttr = opt.Attribute("instance");
+                if (instAttr == null) {
+                    continue;
+                }
 
-            foreach (var kv in swapMap) {
-                var placeholder = $"__TEMP_JS_INSTANCE_{kv.Key}__";
-                if (instAttr.Value == placeholder) {
-                    instAttr.Value = kv.Value.ToString();
-                    break;
+                foreach (var kv in optionsSwapMap) {
+                    var placeholder = $"__TEMP_JS_INSTANCE_{kv.Key}__";
+                    if (instAttr.Value == placeholder) {
+                        instAttr.Value = kv.Value.ToString();
+                        break;
+                    }
                 }
             }
         }
 
-        foreach (var rebind in rebindNodes) {
-            TransformRebindAttributes(rebind, (val) => {
-                foreach (var kv in swapMap) {
-                    val = val.Replace($"__TEMP_JS_{kv.Key}__", $"js{kv.Value}_");
-                }
-                return val;
-            });
+        if (effectiveRebindMap.Count > 0) {
+            foreach (var rebind in rebindNodes) {
+                TransformRebindAttributes(rebind, (val) => {
+                    foreach (var kv in effectiveRebindMap) {
+                        val = val.Replace($"__TEMP_JS_{kv.Key}__", $"js{kv.Value}_");
+                    }
+                    return val;
+                });
+            }
         }
 
         if (_configService.Config.AutoEnsureFlightAxes && _configService.Config.FlightAxisMode != FlightAxisMode.PreserveOnly) {
@@ -1224,7 +1816,39 @@ public class ActionMapsXmlService : IActionMapsXmlService {
     }
 
     private int DetectFlightStickSlotFromDoc(XDocument doc) {
-        // 1. Check spaceship_movement for existing v_pitch, v_yaw, or v_roll rebind
+        // 0. Explicit user designation from settings dropdown
+        var designatedGuid = _configService.Config.DesignatedRightStickGuid;
+        if (!string.IsNullOrWhiteSpace(designatedGuid) && !designatedGuid.Equals("auto", StringComparison.OrdinalIgnoreCase)) {
+            var slot = FindInstanceByGuid(doc, designatedGuid);
+            if (slot > 0) {
+                return slot;
+            }
+        }
+
+        // 1. Check options for products matching Right / R in name, excluding non-flight hardware (keyboards, mice, vJoy)
+        foreach (var opt in doc.Descendants("options").Where(o => (string?)o.Attribute("type") == "joystick")) {
+            var prod = (string?)opt.Attribute("Product") ?? "";
+            var instStr = (string?)opt.Attribute("instance") ?? "";
+            if (int.TryParse(instStr, out var inst)) {
+                if (IsRightStickName(prod) && !IsNonFlightDevice(prod)) {
+                    return inst;
+                }
+            }
+        }
+
+        // 2. Check canonical sticks for right/flight designation
+        var rightCanonical = _configService.Config.CanonicalSticks
+            .FirstOrDefault(s => s.FriendlyRoleName.Contains("Right", StringComparison.OrdinalIgnoreCase) ||
+                                 s.FriendlyRoleName.Contains("Flight", StringComparison.OrdinalIgnoreCase));
+        if (rightCanonical != null) {
+            var slot = FindInstanceByGuid(doc, rightCanonical.InstanceGuid.ToString());
+            if (slot > 0) {
+                return slot;
+            }
+            return rightCanonical.RoleSlot;
+        }
+
+        // 3. Check spaceship_movement for existing v_pitch, v_yaw, or v_roll on a GENUINE flight stick (not a keyboard!)
         var movementMap = doc.Descendants("actionmap")
             .FirstOrDefault(e => string.Equals((string?)e.Attribute("name"), "spaceship_movement", StringComparison.OrdinalIgnoreCase));
         var jsRegex = new Regex(@"\bjs(\d+)_", RegexOptions.Compiled);
@@ -1238,35 +1862,65 @@ public class ActionMapsXmlService : IActionMapsXmlService {
                 if (!string.IsNullOrWhiteSpace(input)) {
                     var match = jsRegex.Match(input);
                     if (match.Success && int.TryParse(match.Groups[1].Value, out var slot) && slot > 0) {
-                        return slot;
+                        var opt = doc.Descendants("options").FirstOrDefault(o => (string?)o.Attribute("instance") == slot.ToString());
+                        var prod = (string?)opt?.Attribute("Product") ?? "";
+                        if (!IsNonFlightDevice(prod)) {
+                            return slot;
+                        }
                     }
                 }
             }
         }
 
-        // 2. Check options for products with Right / R in name
+        // 4. Fallback: Find the first genuine flight stick in options
         foreach (var opt in doc.Descendants("options").Where(o => (string?)o.Attribute("type") == "joystick")) {
             var prod = (string?)opt.Attribute("Product") ?? "";
             var instStr = (string?)opt.Attribute("instance") ?? "";
             if (int.TryParse(instStr, out var inst)) {
-                if (IsRightStickName(prod)) {
+                if (!IsNonFlightDevice(prod)) {
                     return inst;
                 }
             }
         }
 
-        // 3. Check canonical sticks
-        var rightCanonical = _configService.Config.CanonicalSticks
-            .FirstOrDefault(s => s.FriendlyRoleName.Contains("Right", StringComparison.OrdinalIgnoreCase));
-        if (rightCanonical != null) {
-            return rightCanonical.RoleSlot;
-        }
-
         return 1;
     }
 
-    private static bool IsRightStickName(string productName) {
+    private static int FindInstanceByGuid(XDocument doc, string guid) {
+        if (string.IsNullOrWhiteSpace(guid)) {
+            return 0;
+        }
+        var cleanGuid = guid.Replace("{", "").Replace("}", "").Trim();
+        foreach (var opt in doc.Descendants("options").Where(o => (string?)o.Attribute("type") == "joystick")) {
+            var prod = (string?)opt.Attribute("Product") ?? "";
+            var instStr = (string?)opt.Attribute("instance") ?? "";
+            if (prod.Contains(cleanGuid, StringComparison.OrdinalIgnoreCase) && int.TryParse(instStr, out var inst)) {
+                return inst;
+            }
+        }
+        return 0;
+    }
+
+    private static bool IsNonFlightDevice(string productName) {
         if (string.IsNullOrWhiteSpace(productName)) {
+            return false;
+        }
+        var p = productName.ToLowerInvariant();
+        return p.Contains("keychron") ||
+               p.Contains("keyboard") ||
+               p.Contains("tartarus") ||
+               p.Contains("wooting") ||
+               p.Contains("azeron") ||
+               p.Contains("mouse") ||
+               p.Contains("vjoy") ||
+               p.Contains("headtracker") ||
+               p.Contains("tobii") ||
+               p.Contains("trackir") ||
+               p.Contains("link");
+    }
+
+    private static bool IsRightStickName(string productName) {
+        if (string.IsNullOrWhiteSpace(productName) || IsNonFlightDevice(productName)) {
             return false;
         }
         if (productName.Contains("Throttle", StringComparison.OrdinalIgnoreCase) ||
@@ -1279,7 +1933,7 @@ public class ActionMapsXmlService : IActionMapsXmlService {
     }
 
     private static bool IsLeftStickName(string productName) {
-        if (string.IsNullOrWhiteSpace(productName)) {
+        if (string.IsNullOrWhiteSpace(productName) || IsNonFlightDevice(productName)) {
             return false;
         }
         if (productName.Contains("Throttle", StringComparison.OrdinalIgnoreCase) ||
