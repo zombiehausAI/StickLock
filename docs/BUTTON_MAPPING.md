@@ -19,6 +19,8 @@ StickLock includes a comprehensive controller mapping inspector and visual remap
   * StickLock writes the rebind directly into `actionmaps.xml` (creating automatic timestamped backups before writing) and mirrors changes to your custom mappings folder.
 * **Clear Bindings**:
   * Remove unused or accidental bindings with one click.
+* **Live Input Detection**:
+  * Moving a stick or pressing a button lights the matching pin. Windows reads DirectInput; Linux reads the kernel joystick interface (`/dev/input/jsN`), which needs no special permissions on most distributions. Buttons are numbered in HID order on both, so `button5` is the same input everywhere.
 
 ---
 

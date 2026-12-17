@@ -16,9 +16,9 @@
 
 StickLock is a zero-XAML, high-performance desktop utility built with **.NET 10** and **MudBlazor**. On **Windows** it hosts the UI in **WinForms Blazor Hybrid** (WebView2); on **Linux** it runs natively as a Blazor Server app in a tray-resident host, managing both Wine/Proton and native games.
 
-Space and flight simulators (including **Star Citizen**, **Elite Dangerous**, and other simulators) rely on Windows DirectInput enumeration order (`js1`, `js2`, device GUIDs, or instance IDs) to map physical flight sticks, throttles, and pedals. When controllers are disconnected, USB hubs power-cycle, or Windows reboots, DirectInput frequently shifts or inverts device enumeration order, scrambling your in-game flight controls. 
+Space and flight simulators (including **Star Citizen**, **Elite Dangerous**, and other simulators) rely on the operating system's joystick enumeration order (`js1`, `js2`, device GUIDs, or instance IDs, as seen through DirectInput on Windows or through Wine/Proton on Linux) to map physical flight sticks, throttles, and pedals. When controllers are disconnected, USB hubs power-cycle, or the machine reboots, enumeration frequently shifts or inverts, scrambling your in-game flight controls.
 
-StickLock runs quietly in the Windows System Tray, monitors USB hardware changes in real time, compares current DirectInput device indices against user-locked canonical slots, and automatically keeps your controller bindings aligned across your favorite games via an extensible plugin architecture.
+StickLock runs quietly in the system tray, monitors USB hardware changes in real time, compares current device indices against user-locked canonical slots, and automatically keeps your controller bindings aligned across your favorite games via an extensible plugin architecture. It also includes a graphical button mapper for viewing and rebinding every input on your sticks.
 
 ---
 
@@ -26,6 +26,7 @@ StickLock runs quietly in the Windows System Tray, monitors USB hardware changes
 > **Project Context & Disclaimer**:
 > - **Solo Developer Side Project**: StickLock is an independent side project created and maintained by a single developer. Due to full-time work and outside commitments, I'm unable to dedicate full-time hours to it—updates, bug fixes, and maintenance happen as personal time permits. Your patience and understanding are greatly appreciated!
 > - **Proof of Concept**: This application, setup scripts, utilities, and technical documentation represent an early **proof of concept** created to overcome Windows DirectInput enumeration order quirks and flight controller device mapping hurdles. While these setups have been tested across local Windows environments (Windows 10/11) and dual-stick / HOSAS / HOTAS hardware configurations, USB topologies, controller firmware, and driver versions can differ significantly. Community feedback, issue reports, and real-world testing are warmly welcomed!
+> - **Linux Support Status**: The native Linux build (device enumeration, Wine/Proton prefix detection, tray, hotplug, and the mapping UI) was verified on openSUSE Tumbleweed (KDE Plasma / Wayland) with VKB Gladiator sticks. In-game slot ordering under Wine/Proton, other distributions, and other desktop environments still need community validation; please report what you find.
 > - **AI-Assisted Development**: This application and documentation were created with AI assistance. In the spirit of complete transparency: if you prefer not to use AI-assisted code, please feel free to pass on this project.
 
 ---
@@ -33,9 +34,9 @@ StickLock runs quietly in the Windows System Tray, monitors USB hardware changes
 ## Key Features
 
 ### 🔌 Multi-Game Plugin Architecture (JSON, JavaScript & C#)
-- **Game-Agnostic Core**: DirectInput device discovery, canonical slot locking, USB hotplug monitoring, and configuration storage operate independently of any specific game title.
+- **Game-Agnostic Core**: Joystick discovery (DirectInput on Windows, evdev/udev on Linux), canonical slot locking, USB hotplug monitoring, and configuration storage operate independently of any specific game title.
 - **Three Plugin Authoring Formats**:
-  - **Declarative JSON (`game.json`)**: Zero-code integration. Drop a single `game.json` file into `%USERPROFILE%\.sticklock\plugins\<Game>\` defining paths, process names, and file patterns.
+  - **Declarative JSON (`game.json`)**: Zero-code integration. Drop a single `game.json` file into `~/.sticklock/plugins/<Game>/` (`%USERPROFILE%\.sticklock\plugins\<Game>\` on Windows) defining paths, process names, and file patterns.
   - **Scriptable JavaScript (`plugin.js`)**: Lightweight, dynamic scripting powered by the embedded Jint ECMAScript engine. Write custom parsing and sync logic without any compilation or .NET SDK.
   - **Compiled C# SDK (`StickLock.SDK`)**: High-performance .NET assemblies for deep system integrations and complex game logic.
 - **Game-Partitioned Mappings Library**: Automatically keeps profiles and bindings organized per game under `~/.sticklock/mappings/<game-id>/` with seamless legacy migration.
@@ -44,7 +45,7 @@ StickLock runs quietly in the Windows System Tray, monitors USB hardware changes
 
 ### 🎮 Native Game Integrations
 - **Star Citizen**:
-  - Automatically detects root install folders and multiple channel environments (`LIVE`, `PTU`, `EPTU`, `TECH-PREVIEW`).
+  - Automatically detects root install folders (including inside Wine/Proton prefixes on Linux) and multiple channel environments (`LIVE`, `PTU`, `EPTU`, `TECH-PREVIEW`).
   - Reads and synchronizes `actionmaps.xml` across single or all detected environments simultaneously.
   - Automatically identifies Right Stick (Flight Stick) vs Left Stick (Strafe Stick) and configures primary flight axis profiles (**Space Sim** vs **Atmospheric**).
   - Explicit **Right Stick & Left Stick Targets**: User-selectable dropdowns with smart non-flight filtering (automatically excluding Hall-Effect keyboards like Keychron, mice, and virtual devices).
@@ -52,28 +53,30 @@ StickLock runs quietly in the Windows System Tray, monitors USB hardware changes
     - Real-time breakdown of all active controller inputs (Buttons, Hats, Axes), mapped game actions, categories, and inversion modifiers grouped and searchable per stick.
     - **Visual Controller Schematic Canvas**: Interactive vector schematics of your physical controllers with glowing status pins showing mapped vs unmapped inputs.
     - **Modular Hardware Detection**: Auto-detects composite setups like **VKB Gladiator EVO R** with attached **GNX-SEM** (Side Extension Module) and **GNX-FSM-GA** (Front Side Module), as well as **Omni Throttle** left-hand sticks.
+    - **Live Input Detection**: Press a button or move a hat on your stick and its pin lights up in the schematic (DirectInput on Windows, joydev on Linux).
     - **In-App Rebinding**: Rebind or clear any game action directly to your hardware with auto-backup protection. See [docs/BUTTON_MAPPING.md](docs/BUTTON_MAPPING.md) for full details.
   - Dynamically calculates in-game console resort commands (e.g. `pp_resortdevices joystick 1 4`) with 1-click clipboard copy for live in-game resorting.
-  - Auto-deploys synchronized profiles into `USER\Client\0\Controls\Mappings\layout_StickLock_Active.xml` for zero-restart reloading via in-game Control Profiles.
+  - Auto-deploys synchronized profiles into `USER/Client/0/Controls/Mappings/layout_StickLock_Active.xml` for zero-restart reloading via in-game Control Profiles.
 - **Elite Dangerous**:
-  - Auto-detects bindings directories at `%LOCALAPPDATA%\Frontier Developments\Elite Dangerous\Options\Bindings\`.
+  - Auto-detects bindings directories at `%LOCALAPPDATA%\Frontier Developments\Elite Dangerous\Options\Bindings\` on Windows, or the same path inside the detected Wine/Proton prefix (including Steam `compatdata`) on Linux.
   - Scans active `.binds` files (e.g. `Custom.4.2.binds`), analyzes bound DirectInput device names and GUIDs, and aligns controller indices to eliminate device order swapping.
 
-### 🕹️ Universal DirectInput Slot Locking & USB Monitoring
+### 🕹️ Universal Slot Locking & USB Monitoring
 - **Canonical Hardware Slot Locks**: Lock each physical stick to a fixed slot (`Slot 1 = Right VKB Gladiator`, `Slot 2 = Left VKB Gladiator`, etc.).
-- **Real-Time WMI USB Monitoring**: Listens for `Win32_DeviceChangeEvent` notifications with a 1.5-second debounce window to absorb USB hub power-cycles and re-enumeration bursts.
-- **Automatic Misalignment Detection**: Compares current Windows DirectInput enumeration against canonical slots and displays prominent avionics alert banners and tray notifications when swaps are detected.
+- **Real-Time USB Monitoring**: Listens for `Win32_DeviceChangeEvent` (WMI) on Windows and watches `/dev/input` (inotify) on Linux, with a 1.5-second debounce window to absorb USB hub power-cycles and re-enumeration bursts.
+- **Automatic Misalignment Detection**: Compares the current joystick enumeration against canonical slots and displays prominent avionics alert banners and tray notifications when swaps are detected.
 - **Idempotent Multi-Pass Alignment**: Swaps and realigns controller references using intermediary placeholders to prevent keybind collision and corruption.
 
 ### 🔄 Built-In Auto-Updater & Channel Track Selector
 - **Three-Tier Release Tracks**: Select your preferred update channel directly in the app:
-  - **Release (Stable)**: Production-ready releases from the `main` branch.
-  - **Beta (Development)**: Pre-releases from the `dev` branch for integration testing.
-  - **Alpha (Feature Previews)**: Early-access builds from feature branches (e.g. `feature/plugin-system`).
-- **In-Place Automated Updates**: Downloads installers with live progress indicators and applies updates seamlessly.
+  - **Release (Stable)**: Production-ready releases built from `main`.
+  - **Beta**: Pre-releases built from a `dev` branch, when one is in use.
+  - **Alpha**: Early-access pre-releases built from `feature/*` branches, when one is in use.
+- **Windows**: downloads the installer with live progress and applies the update in place.
+- **Linux**: finds the matching release package and opens the release page (installing an RPM or tarball needs your package manager or `install.sh`).
 
 ### 🛡️ Immune Storage & Process Protection
-- **Immune User Storage (`~/.sticklock`)**: All configurations, custom profiles, and backups reside in `%USERPROFILE%\.sticklock\`, completely outside game folders to ensure immunity from game updates or folder wipes.
+- **Immune User Storage**: All configurations, custom profiles, and backups reside in `~/.sticklock/` (`%USERPROFILE%\.sticklock\` on Windows), completely outside game folders to ensure immunity from game updates or folder wipes.
 - **Process Guard**: Detects active game processes and safely defers background disk writes by default to prevent clobbering, with an optional "Force Sync" setting for advanced users.
 - **Automated Rolling Backups**: Timestamped backups with configurable retention pruning and one-click restoration.
 
@@ -125,7 +128,7 @@ tar xf artifacts/StickLock-v*-linux-x64.tar.gz && ./StickLock/install.sh    # pe
 
 **Command-line flags**: `--minimized` / `-m` (start in the tray), `--no-window`, `--no-tray`. "Launch at login" writes `~/.config/autostart/sticklock.desktop`. Self-update on Linux opens the GitHub release page rather than replacing files in place.
 
-> The Windows build is unchanged. On Windows the project builds the WinForms host; everywhere else it builds the Linux host. Force either with `-p:IsWindowsBuild=true|false` (cross-compiling the Windows host from Linux also needs `-p:EnableWindowsTargeting=true`).
+> The Windows build keeps its WinForms + WebView2 host. The project builds that host on Windows; everywhere else it builds the Linux host. Force either with `-p:IsWindowsBuild=true|false` (cross-compiling the Windows host from Linux also needs `-p:EnableWindowsTargeting=true`).
 
 ---
 
@@ -147,23 +150,23 @@ StickLock includes an automated pipeline script for development, continuous inte
 .\Build-And-Package.ps1 -SkipTests
 ```
 
-### Branching & Release Pipeline (Alpha -> Beta -> Release)
+### Branching & Release Pipeline
 
-StickLock follows a strict three-tier progression model:
+`main` is the single long-lived branch and the source of every stable release. Work happens in short-lived branches that are merged into `main` and then deleted:
 
 ```
-[ feature/* ] ────────► [ dev ] ────────► [ main ]
-   (Alpha)                (Beta)             (Release)
-v1.1.0-alpha.X         v1.1.0-beta.X          v1.1.0
+[ feature/* ] ──► [ main ]
+   (Alpha)         (Release)
+v1.1.0-alpha.X     v1.1.0
 ```
 
-- **Feature Branches (`feature/*` - Alpha)**: Work-in-progress implementations compiled automatically into **Alpha** pre-releases.
-- **Development Branch (`dev` - Beta)**: Consolidated features undergoing integration testing compiled automatically into **Beta** pre-releases.
-- **Main Branch (`main` - Release)**: Validated production software published as official stable releases.
-- **Automated Version Tracking**: Managed via `.githooks/pre-commit` and `scripts/increment-dev-version.ps1` (`git config core.hooksPath .githooks`).
+- **`main` (Release)**: Validated software. Every push builds Windows and Linux packages and publishes an official GitHub Release.
+- **`feature/*` (Alpha)** and optionally **`dev` (Beta)**: Opt-in branches. Pushing one builds the same packages as a GitHub *pre-release* (`-alpha.N` / `-beta.N`), which testers can pick from the in-app update track. Merge into `main` when done and delete the branch.
+- **Version tracking**: `version.json` holds the version; `.githooks/pre-commit` and `scripts/increment-dev-version.ps1` bump the build number on non-`main` branches (`git config core.hooksPath .githooks`).
 - **GitHub Actions CI/CD**:
-  - `.github/workflows/release.yml`: Runs tests, builds self-contained `win-x64` binaries, compiles Inno Setup installers, and publishes stable GitHub Releases on pushes to `main`.
-  - `.github/workflows/dev-build.yml`: Builds Alpha and Beta pre-releases and attaches installers on pushes to `feature/*` and `dev`.
+  - `.github/workflows/release.yml` (push to `main`): tests and builds the Windows `win-x64` zip and Inno Setup installer, builds the Linux tarball and RPM, then publishes one release with all of them plus `checksums.sha256`.
+  - `.github/workflows/dev-build.yml` (push to `dev` or `feature/*`): the same pipeline, published as a pre-release.
+  - `.github/workflows/linux-package.yml`: reusable job that runs the test suite on Linux and builds the tarball and RPM (`scripts/build-linux.sh`, `scripts/build-rpm.sh`).
 
 ### Build Artifacts Output
 Artifacts are generated in the `artifacts/` folder:
