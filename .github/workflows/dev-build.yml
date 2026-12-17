@@ -48,7 +48,7 @@ jobs:
         shell: pwsh
         run: |
           $ver = "${{ steps.version.outputs.version }}"
-          $cleanNumeric = "1.1.0"
+          $cleanNumeric = "1.2.0"
           if ($ver -match '^(\d+\.\d+(\.\d+)?)') {
               $cleanNumeric = $Matches[1]
           }
