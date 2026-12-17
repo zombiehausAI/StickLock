@@ -2,10 +2,12 @@ using StickLock.Services;
 
 namespace StickLock.Tests;
 
-public class LinuxPlatformTests : IDisposable {
+// Linux-only: EvdevInputService lives in Platform/Linux, which the Windows build does not compile
+// (see the Compile Remove in StickLock.Tests.csproj).
+public class LinuxEvdevTests : IDisposable {
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"sticklock_linux_{Guid.NewGuid():N}");
 
-    public LinuxPlatformTests() {
+    public LinuxEvdevTests() {
         Directory.CreateDirectory(_root);
     }
 
@@ -86,52 +88,6 @@ public class LinuxPlatformTests : IDisposable {
     public void RefreshDevices_ReturnsEmpty_WhenSysfsMissing() {
         var service = new EvdevInputService(Path.Combine(_root, "nope"), Path.Combine(_root, "nope2"));
         Assert.Empty(service.RefreshDevices());
-    }
-
-    [Fact]
-    public void WinePrefixLocator_FindsPrefixesAndTranslatesWindowsPaths() {
-        if (!OperatingSystem.IsLinux()) {
-            return;
-        }
-
-        var home = Path.Combine(_root, "home");
-        var prefix = Path.Combine(home, "Games", "star-citizen");
-        Directory.CreateDirectory(Path.Combine(prefix, "drive_c", "windows"));
-        Directory.CreateDirectory(Path.Combine(prefix, "drive_c", "users", "wineuser", "AppData", "Local", "Foo"));
-        File.WriteAllText(Path.Combine(prefix, "system.reg"), "");
-        // A directory that merely looks similar must not be detected.
-        Directory.CreateDirectory(Path.Combine(home, "Games", "not-a-prefix", "docs"));
-
-        var prefixes = WinePrefixLocator.FindPrefixes(home);
-        Assert.Contains(prefix, prefixes);
-        Assert.DoesNotContain(Path.Combine(home, "Games", "not-a-prefix"), prefixes);
-
-        var users = WinePrefixLocator.GetPrefixUserDirs(prefix);
-        Assert.Contains(users, u => u.EndsWith("wineuser"));
-    }
-
-    [Theory]
-    [InlineData("StarCitizen", "StarCitizen")]
-    [InlineData("StarCitizen.exe", "StarCitizen")]
-    public void GameProcess_DoesNotFindAbsentProcess(string name, string _) {
-        Assert.False(GameProcess.IsRunning(name + "_definitely_not_running"));
-    }
-
-    [Fact]
-    public void GameProcess_IgnoresEmptyName() {
-        Assert.False(GameProcess.IsRunning(""));
-        Assert.False(GameProcess.IsRunning(null));
-    }
-
-    [Fact]
-    public void WinePrefixLocator_ExpandPath_PassesThroughNativeLinuxPaths() {
-        if (!OperatingSystem.IsLinux()) {
-            return;
-        }
-
-        Assert.Equal("/opt/game/config", WinePrefixLocator.ExpandPath("/opt/game/config"));
-        Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config"),
-            WinePrefixLocator.ExpandPath("~/.config"));
     }
 
     [Fact]
