@@ -12,6 +12,7 @@
 @inject IBrowserService BrowserService
 @inject StickLock.Plugins.IGamePluginManager PluginManager
 @inject IUpdateService UpdateService
+@inject IClipboardService ClipboardService
 
 <div class="d-flex flex-column gap-3">
     <!-- Flight Controller Alignment Alert Banner -->
@@ -35,10 +36,10 @@
                             }
                         </div>
                         <MudText Typo="Typo.body2" Class="mt-1" Style="color: #E2E8F0;">
-                            Windows DirectInput slot enumeration does not match @(PluginManager.ActivePlugin.Name)'s controller bindings.
+                            @PlatformInfo.OsName input slot enumeration does not match @(PluginManager.ActivePlugin.Name)'s controller bindings.
                         </MudText>
                         <MudText Typo="Typo.caption" Style="color: #94A3B8; display: block; margin-top: 2px;">
-                            A connected device (such as a keyboard with virtual gamepad endpoints) or USB sleep/wake shifted your controller slot. The game reads the live Windows order at launch.
+                            A connected device (such as a keyboard with virtual gamepad endpoints) or USB sleep/wake shifted your controller slot. The game reads the live @PlatformInfo.OsName order at launch.
                         </MudText>
 
                         @if (_alignmentCheck.Mismatches.Any(m => m.IsFlipped)) {
@@ -49,7 +50,7 @@
                                         <span class="mfd-code" style="color: #94A3B8;">Config:</span>
                                         <span class="mfd-code font-weight-bold" style="color: #FFAB00;">js@(m.XmlInstance)</span>
                                         <MudIcon Icon="@Icons.Material.Filled.ArrowForward" Size="Size.Small" Style="color: #EF4444;" />
-                                        <span class="mfd-code" style="color: #94A3B8;">Windows:</span>
+                                        <span class="mfd-code" style="color: #94A3B8;">@(PlatformInfo.OsName):</span>
                                         <span class="mfd-code font-weight-bold" style="color: #EF4444;">js@(m.LiveWindowsSlot)</span>
                                     </div>
                                 }
@@ -243,8 +244,8 @@
                     <div class="flex-grow-1" style="min-width: 300px;">
                         <MudTextField Value="@GetDisplayedEdFolder()"
                                       ValueChanged="@((string val) => OnEdBindingsFolderInputChangedAsync(val))"
-                                      Label="Elite Dangerous Options\Bindings Folder"
-                                      Placeholder="e.g. %LOCALAPPDATA%\Frontier Developments\Elite Dangerous\Options\Bindings"
+                                      Label="Elite Dangerous Options/Bindings Folder"
+                                      Placeholder="@(PlatformInfo.IsLinux ? "e.g. ~/Games/elite-dangerous/drive_c/users/<you>/AppData/Local/Frontier Developments/Elite Dangerous/Options/Bindings" : "e.g. %LOCALAPPDATA%\\Frontier Developments\\Elite Dangerous\\Options\\Bindings")"
                                       Variant="Variant.Outlined"
                                       Margin="Margin.Dense"
                                       Adornment="Adornment.Start"
@@ -305,7 +306,7 @@
                     <div class="d-flex align-center justify-space-between mb-2">
                         <div class="d-flex align-center">
                             <MudIcon Icon="@Icons.Material.Filled.Sensors" Color="Color.Primary" Size="Size.Small" Class="mr-2" />
-                            <MudText Typo="Typo.subtitle2" Class="mfd-title" Style="color: #00E5FF;">LIVE WINDOWS DIRECTINPUT</MudText>
+                            <MudText Typo="Typo.subtitle2" Class="mfd-title" Style="color: #00E5FF;">LIVE @(PlatformInfo.IsLinux ? "LINUX INPUT (EVDEV)" : "WINDOWS DIRECTINPUT")</MudText>
                         </div>
                         <MudButton Variant="Variant.Text"
                                    Color="Color.Primary"
@@ -370,7 +371,7 @@
                             </MudText>
                         </div>
                         <div class="d-flex align-center gap-1">
-                            <MudTooltip Text="Learn why Windows moves joystick slots and how StickLock maintains consistency">
+                            <MudTooltip Text="Learn why joystick slots move and how StickLock maintains consistency">
                                 <MudIconButton Icon="@Icons.Material.Filled.HelpOutline"
                                                Color="Color.Info"
                                                Size="Size.Small"
@@ -434,14 +435,14 @@
                                         <div class="d-flex align-center gap-1 mt-1">
                                             <MudIcon Icon="@Icons.Material.Filled.Shuffle" Size="Size.Small" Color="Color.Warning" Style="font-size: 0.8rem;" />
                                             <span style="color: #F59E0B; font-size: 0.72rem; font-weight: 600;">
-                                                Windows moved stick to js@(liveSlot) • Config has js@(xmlInst) (Click Fix &amp; Sync)
+                                                @PlatformInfo.OsName moved stick to js@(liveSlot) • Config has js@(xmlInst) (Click Fix &amp; Sync)
                                             </span>
                                         </div>
                                     } else if (isAlignedWithXml) {
                                         <div class="d-flex align-center gap-1 mt-1">
                                             <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Size="Size.Small" Color="Color.Success" Style="font-size: 0.8rem;" />
                                             <span style="color: #10B981; font-size: 0.72rem;">
-                                                Aligned • Windows and @(PluginManager.ActivePlugin.Name) both match js@(liveSlot)
+                                                Aligned • @PlatformInfo.OsName and @(PluginManager.ActivePlugin.Name) both match js@(liveSlot)
                                             </span>
                                         </div>
                                     }
@@ -644,7 +645,7 @@
                             <MudSwitch Value="ConfigService.Config.AutoDeployToMappingsFolder"
                                        ValueChanged="@((bool val) => OnAutoDeployToMappingsFolderChanged(val))"
                                        Color="Color.Secondary"
-                                       Label="Auto-Deploy layout_StickLock_Active.xml to Controls\Mappings" />
+                                       Label="Auto-Deploy layout_StickLock_Active.xml to Controls/Mappings" />
                         }
                         <MudSwitch Value="ConfigService.Config.AllowSyncWhileGameRunning"
                                    ValueChanged="@((bool val) => OnAllowSyncWhileGameRunningChanged(val))"
@@ -653,11 +654,11 @@
                         <MudSwitch Value="ConfigService.Config.StartMinimizedToTray"
                                    ValueChanged="@((bool val) => OnStartMinimizedChanged(val))"
                                    Color="Color.Primary"
-                                   Label="Start minimized to Windows System Tray" />
+                                   Label="@($"Start minimized to {PlatformInfo.TrayName}")" />
                         <MudSwitch Value="ConfigService.Config.RunOnWindowsStartup"
                                    ValueChanged="@((bool val) => OnRunStartupChanged(val))"
                                    Color="Color.Primary"
-                                   Label="Launch automatically on Windows Startup" />
+                                   Label="@($"Launch automatically on {PlatformInfo.StartupName}")" />
 
                         <MudDivider Class="my-2" Style="border-color: rgba(0, 229, 255, 0.1);" />
 
@@ -1049,7 +1050,7 @@
 
     private async Task OnRunStartupChanged(bool val) {
         await ConfigService.SetRunOnStartupAsync(val);
-        Snackbar.Add($"Launch on Windows startup is now {(val ? "ENABLED" : "DISABLED")}.", Severity.Info);
+        Snackbar.Add($"Launch on {PlatformInfo.StartupName.ToLowerInvariant()} is now {(val ? "ENABLED" : "DISABLED")}.", Severity.Info);
     }
 
     private async Task OnAllowSyncWhileGameRunningChanged(bool val) {
@@ -1060,7 +1061,7 @@
 
     private async Task OnAutoDeployToMappingsFolderChanged(bool val) {
         await ConfigService.SetAutoDeployToMappingsFolderAsync(val);
-        Snackbar.Add($"Auto-deploy to in-game Controls\\Mappings is now {(val ? "ENABLED" : "DISABLED")}.", Severity.Info);
+        Snackbar.Add($"Auto-deploy to in-game Controls/Mappings is now {(val ? "ENABLED" : "DISABLED")}.", Severity.Info);
     }
 
     private async Task OnFlightAxisModeChangedAsync(FlightAxisMode mode) {
@@ -1124,16 +1125,14 @@
             return;
         }
 
-        var tcs = new TaskCompletionSource();
-        var thread = new Thread(() => {
+        if (!await ClipboardService.SetTextAsync(cmd)) {
             try {
-                Clipboard.SetText(cmd);
-            } catch { }
-            tcs.TrySetResult();
-        });
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        await tcs.Task;
+                await JSRuntime.InvokeVoidAsync("navigator.clipboard.writeText", cmd);
+            } catch {
+                Snackbar.Add($"Could not access the clipboard. Command: {cmd}", Severity.Warning);
+                return;
+            }
+        }
         Snackbar.Add($"Copied '{cmd}' to clipboard!", Severity.Success);
     }
 
@@ -1368,7 +1367,7 @@
         try {
             var backupPath = await ConfigService.BackupCurrentSettingsAsync();
             var fileName = Path.GetFileName(backupPath);
-            LogService.LogSuccess($"Settings backed up to .sticklock\\settings_backups\\{fileName}");
+            LogService.LogSuccess($"Settings backed up to .sticklock/settings_backups/{fileName}");
             Snackbar.Add($"Settings successfully backed up: {fileName}", Severity.Success);
         } catch (Exception ex) {
             Snackbar.Add($"Failed to backup settings: {ex.Message}", Severity.Error);
@@ -1412,7 +1411,7 @@
     private string GetDisplayedEdFolder() {
         return !string.IsNullOrWhiteSpace(ConfigService.Config.EliteDangerousBindingsPath)
             ? ConfigService.Config.EliteDangerousBindingsPath
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Frontier Developments", "Elite Dangerous", "Options", "Bindings");
+            : WinePrefixLocator.DefaultEliteBindingsFolder();
     }
 
     private async Task OnEdBindingsFolderInputChangedAsync(string val) {
@@ -1432,7 +1431,7 @@
     }
 
     private async Task AutoDetectEdFolderAsync() {
-        var defaultPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Frontier Developments", "Elite Dangerous", "Options", "Bindings");
+        var defaultPath = WinePrefixLocator.DefaultEliteBindingsFolder();
         if (Directory.Exists(defaultPath)) {
             await ConfigService.SetEliteDangerousBindingsPathAsync(defaultPath);
             await RefreshAlignmentCheckAsync();

@@ -1,0 +1,24 @@
+@* Document shell used by the Linux host (Blazor Server). The Windows host loads wwwroot/index.html instead. *@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>StickLock - Universal Flight Controller Sync</title>
+    <base href="/" />
+    <link rel="icon" type="image/png" href="icon.png" />
+    <link href="_content/MudBlazor/MudBlazor.min.css" rel="stylesheet" />
+    <link href="css/app.css" rel="stylesheet" />
+</head>
+<body>
+    <App @rendermode="NoPrerender" />
+
+    <script src="_framework/blazor.web.js"></script>
+    <script src="_content/MudBlazor/MudBlazor.min.js"></script>
+</body>
+</html>
+
+@code {
+    // Prerendering would run the page twice (device scans, update checks); the UI is purely interactive.
+    private static readonly Microsoft.AspNetCore.Components.Web.InteractiveServerRenderMode NoPrerender = new(prerender: false);
+}

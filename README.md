@@ -7,13 +7,14 @@
 [![Release Build](https://img.shields.io/github/actions/workflow/status/zombiehausAI/StickLock/release.yml?branch=main&label=Release%20Build&logo=github)](https://github.com/zombiehausAI/StickLock/releases/latest)
 [![Download Latest](https://img.shields.io/github/v/release/zombiehausAI/StickLock?color=00E5FF&label=Download%20Latest&logo=github)](https://github.com/zombiehausAI/StickLock/releases/latest)
 [![Windows](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-blue?logo=windows)](https://microsoft.com)
+[![Linux](https://img.shields.io/badge/Platform-Linux%20(native%20%2B%20Wine%2FProton)-yellow?logo=linux&logoColor=white)](#linux-native--wine-games)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0-purple?logo=dotnet)](https://dotnet.microsoft.com)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/zombiehaus)
 
 **Universal Flight Controller Slot Synchronizer & Anti-Inversion Daemon for Space & Flight Sims**
 
-StickLock is a zero-XAML, high-performance Windows desktop utility built with **.NET 10**, **WinForms Blazor Hybrid** (`Microsoft.AspNetCore.Components.WebView.WindowsForms`), and **MudBlazor**.
+StickLock is a zero-XAML, high-performance desktop utility built with **.NET 10** and **MudBlazor**. On **Windows** it hosts the UI in **WinForms Blazor Hybrid** (WebView2); on **Linux** it runs natively as a Blazor Server app in a tray-resident host, managing both Wine/Proton and native games.
 
 Space and flight simulators (including **Star Citizen**, **Elite Dangerous**, and other simulators) rely on Windows DirectInput enumeration order (`js1`, `js2`, device GUIDs, or instance IDs) to map physical flight sticks, throttles, and pedals. When controllers are disconnected, USB hubs power-cycle, or Windows reboots, DirectInput frequently shifts or inverts device enumeration order, scrambling your in-game flight controls. 
 
@@ -69,6 +70,42 @@ StickLock runs quietly in the Windows System Tray, monitors USB hardware changes
 - **Immune User Storage (`~/.sticklock`)**: All configurations, custom profiles, and backups reside in `%USERPROFILE%\.sticklock\`, completely outside game folders to ensure immunity from game updates or folder wipes.
 - **Process Guard**: Detects active game processes and safely defers background disk writes by default to prevent clobbering, with an optional "Force Sync" setting for advanced users.
 - **Automated Rolling Backups**: Timestamped backups with configurable retention pruning and one-click restoration.
+
+---
+
+## Linux (native + Wine games)
+
+StickLock runs **natively on Linux** and manages games running under **Wine / Proton** (Lutris, Heroic, Bottles, Steam, the LUG helper, plain `~/.wine`, ...) as well as native titles.
+
+**How it works on Linux**
+- **Device enumeration** reads sysfs and the udev database (`/sys/class/input`, `/run/udev/data`): no device nodes are opened, so you do **not** need to be in the `input` group. Slots follow the kernel joydev order (`js0`, `js1`, ... shown as `js1`, `js2`, ...). Product GUIDs use the same VID/PID layout Windows and Wine use (`{PPPPVVVV-0000-0000-0000-504944564944}`), so they match what Star Citizen stores in `actionmaps.xml`.
+- **Hotplug** is detected by watching `/dev/input` (inotify), with the same 1.5 s debounce as on Windows.
+- **Wine prefixes are discovered automatically**: `$WINEPREFIX`, `~/.wine`, anything under `~/Games` (Lutris, LUG, Heroic, ...), Steam `compatdata/*/pfx` (native and Flatpak), and Bottles. Star Citizen is found at `.../drive_c/Program Files/Roberts Space Industries/StarCitizen` (or on another drive mapped in `dosdevices`), Elite Dangerous at `.../drive_c/users/<user>/AppData/Local/Frontier Developments/...`. To pin a specific prefix, set `"WinePrefixPath"` in `~/.sticklock/config.json`.
+- **Game detection** scans `/proc`, so `StarCitizen.exe` running under Wine counts as "game running".
+- **Plugins**: `%LOCALAPPDATA%`, `%APPDATA%`, `%USERPROFILE%`, `%PROGRAMFILES%` and `C:\...` paths in `game.json` / `plugin.js` resolve inside your Wine prefix; native paths (`/...`, `~/...`) work as-is.
+- **UI**: a local Blazor Server app on `http://127.0.0.1:47821` (override with `STICKLOCK_PORT`), opened in a chromeless Chromium/Chrome/Brave/Edge app window with its own private profile (falls back to your default browser). A **system tray icon** (StatusNotifier/AppIndicator: KDE Plasma, GNOME with the AppIndicator extension, XFCE, ...) keeps StickLock running in the background; closing the window leaves it in the tray. Launching it again just reopens the window.
+
+**Run from source**
+
+```bash
+dotnet run --project StickLock.csproj             # Linux builds the native host automatically
+dotnet run --project StickLock.csproj -- --minimized --no-window   # tray only
+dotnet test                                        # runs the full suite on Linux
+```
+
+**Package and install** (self-contained, no .NET runtime needed)
+
+```bash
+scripts/build-linux.sh              # -> artifacts/StickLock-v<version>-linux-x64.tar.gz
+tar xf artifacts/StickLock-v*-linux-x64.tar.gz && ./StickLock/install.sh    # per-user install, no root
+./StickLock/install.sh --uninstall  # removes the app, keeps ~/.sticklock
+```
+
+**Optional desktop helpers** (everything degrades gracefully without them): `zenity` or `kdialog` (file/folder pickers), `notify-send` (notifications), `wl-copy` / `xclip` / `xsel` (clipboard; the browser clipboard is the fallback), `libayatana-appindicator3` (tray icon; without it StickLock exits when its window closes), and a Chromium-based browser (app-style window).
+
+**Command-line flags**: `--minimized` / `-m` (start in the tray), `--no-window`, `--no-tray`. "Launch at login" writes `~/.config/autostart/sticklock.desktop`. Self-update on Linux opens the GitHub release page rather than replacing files in place.
+
+> The Windows build is unchanged. On Windows the project builds the WinForms host; everywhere else it builds the Linux host. Force either with `-p:IsWindowsBuild=true|false` (cross-compiling the Windows host from Linux also needs `-p:EnableWindowsTargeting=true`).
 
 ---
 

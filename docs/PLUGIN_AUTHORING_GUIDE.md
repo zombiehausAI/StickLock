@@ -79,7 +79,7 @@ Place `game.json` in a folder under `%USERPROFILE%\.sticklock\plugins\<PluginNam
 | `name` | string | User-friendly display name (e.g. `DCS World`). |
 | `description` | string | Short description shown in tooltips and settings. |
 | `processName` | string | Executable name (e.g. `DCS.exe`) to prevent syncing while running. |
-| `configDirectory`| string | Directory containing configuration files. Supports environment variables (`%USERPROFILE%`, `%LOCALAPPDATA%`, etc.). |
+| `configDirectory`| string | Directory containing configuration files. Supports environment variables (`%USERPROFILE%`, `%LOCALAPPDATA%`, etc.). On Linux these, and `C:\...` paths, resolve inside the detected Wine prefix; native paths (`/...`, `~/...`) are used as-is. |
 | `filePattern` | string | Glob/filter for matching files (e.g. `*.diff.lua`, `*.binds`, `*.cfg`). |
 | `matchStrategy` | string | Strategy used to match devices (`GuidInFileName`, `SingleFile`). |
 | `supportsFlightAxisMode` | bool | Whether this game uses pitch/yaw/roll axis mode defaults. |
@@ -144,7 +144,7 @@ Place `plugin.js` in `%USERPROFILE%\.sticklock\plugins\<PluginName>\plugin.js` (
 ### Sandboxed `sticklock` JavaScript Bridge
 | API | Description |
 | :--- | :--- |
-| `sticklock.env.expand(str)` | Expands Windows environment variables like `%LOCALAPPDATA%`. |
+| `sticklock.env.expand(str)` | Expands Windows environment variables like `%LOCALAPPDATA%`. On Linux they resolve inside the detected Wine prefix (first candidate that exists). |
 | `sticklock.fs.readFile(path)` | Reads file content as text. |
 | `sticklock.fs.writeFile(path, content)` | Writes text to a file. |
 | `sticklock.fs.fileExists(path)` | Returns boolean whether file exists. |

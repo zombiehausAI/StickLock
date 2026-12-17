@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=StickLock
+GenericName=Flight controller slot synchronizer
+Comment=Keeps flight stick slots aligned for Star Citizen, Elite Dangerous and other sims
+Exec=@INSTALL_DIR@/StickLock
+Icon=@INSTALL_DIR@/wwwroot/icon.png
+Terminal=false
+Categories=Utility;Game;
+StartupWMClass=StickLock

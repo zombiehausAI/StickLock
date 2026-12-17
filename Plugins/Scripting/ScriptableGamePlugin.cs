@@ -88,7 +88,7 @@ public class ScriptableGamePlugin : IGamePlugin {
         };
 
         var envBridge = new {
-            expand = new Func<string, string>(str => Environment.ExpandEnvironmentVariables(str ?? string.Empty))
+            expand = new Func<string, string>(str => WinePrefixLocator.ExpandPath(str))
         };
 
         var fsBridge = new {
@@ -103,10 +103,7 @@ public class ScriptableGamePlugin : IGamePlugin {
             log = logBridge,
             env = envBridge,
             fs = fsBridge,
-            isProcessRunning = new Func<string, bool>(proc => {
-                var p = proc.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? proc[..^4] : proc;
-                return Process.GetProcessesByName(p).Length > 0;
-            })
+            isProcessRunning = new Func<string, bool>(proc => GameProcess.IsRunning(proc))
         };
 
         engine.SetValue("sticklock", bridge);
@@ -152,16 +149,7 @@ public class ScriptableGamePlugin : IGamePlugin {
             return false;
         }
 
-        var procName = _processName;
-        if (procName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) {
-            procName = procName[..^4];
-        }
-
-        try {
-            return Process.GetProcessesByName(procName).Length > 0;
-        } catch {
-            return false;
-        }
+        return GameProcess.IsRunning(_processName);
     }
 
     public async Task<MappingAlignmentCheck> CheckAlignmentAsync() {

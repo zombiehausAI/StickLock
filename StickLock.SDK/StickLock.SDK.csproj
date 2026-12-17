@@ -20,6 +20,7 @@
     <Compile Include="..\Models\SyncResult.cs" Link="Models\SyncResult.cs" />
     <Compile Include="..\Models\SyncStatus.cs" Link="Models\SyncStatus.cs" />
     <Compile Include="..\Models\FlightAxisMode.cs" Link="Models\FlightAxisMode.cs" />
+    <Compile Include="..\Services\GameProcess.cs" Link="Contracts\GameProcess.cs" />
     <Compile Include="..\Plugins\IGamePlugin.cs" Link="Contracts\IGamePlugin.cs" />
   </ItemGroup>
 </Project>

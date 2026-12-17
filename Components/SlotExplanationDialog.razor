@@ -15,32 +15,32 @@
             <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Class="mfd-card">
                 <div class="font-weight-bold" style="color: #38BDF8;">Why Did My Flight Stick Change from js1 to js3?</div>
                 <div style="font-size: 0.85rem; color: #CBD5E1; margin-top: 4px;">
-                    Star Citizen does <strong>not</strong> bind controls to physical flight stick names; it binds them to temporary slot numbers (<code>js1</code>, <code>js2</code>, <code>js3</code>, etc.) based on the order Windows enumerates connected USB devices.
+                    Star Citizen does <strong>not</strong> bind controls to physical flight stick names; it binds them to temporary slot numbers (<code>js1</code>, <code>js2</code>, <code>js3</code>, etc.) based on the order the system enumerates connected USB devices.
                 </div>
             </MudAlert>
 
             <!-- Key Causes Section -->
             <div class="pa-3 rounded" style="background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(0, 229, 255, 0.15);">
                 <MudText Typo="Typo.subtitle2" Class="mfd-title mb-2" Style="color: #00E5FF;">
-                    COMMON REASONS SLOTS SHIFT IN WINDOWS
+                    COMMON REASONS SLOTS SHIFT
                 </MudText>
                 <div class="d-flex flex-column gap-2" style="font-size: 0.82rem; color: #E2E8F0;">
                     <div class="d-flex align-start gap-2">
                         <MudIcon Icon="@Icons.Material.Filled.Keyboard" Size="Size.Small" Color="Color.Warning" Class="mt-1" />
                         <div>
-                            <strong>Virtual Gamepad Endpoints:</strong> Many modern mechanical keyboards (like Keychron HE with Hall-Effect analog switches), gaming mice, or wireless dongles expose a virtual gamepad to Windows. Windows often assigns these to <code>js1</code> or <code>js2</code>.
+                            <strong>Virtual Gamepad Endpoints:</strong> Many modern mechanical keyboards (like Keychron HE with Hall-Effect analog switches), gaming mice, or wireless dongles expose a virtual gamepad to the OS, which often assigns these to <code>js1</code> or <code>js2</code>.
                         </div>
                     </div>
                     <div class="d-flex align-start gap-2">
                         <MudIcon Icon="@Icons.Material.Filled.Usb" Size="Size.Small" Color="Color.Primary" Class="mt-1" />
                         <div>
-                            <strong>USB Sleep / Wake Cycles:</strong> When a wireless dongle, keyboard, or USB hub briefly sleeps or wakes up, Windows DirectInput re-registers devices in whatever order they report back, displacing flight sticks to slots like <code>js3</code> or <code>js4</code>.
+                            <strong>USB Sleep / Wake Cycles:</strong> When a wireless dongle, keyboard, or USB hub briefly sleeps or wakes up, DirectInput re-registers devices in whatever order they report back, displacing flight sticks to slots like <code>js3</code> or <code>js4</code>.
                         </div>
                     </div>
                     <div class="d-flex align-start gap-2">
                         <MudIcon Icon="@Icons.Material.Filled.PowerSettingsNew" Size="Size.Small" Color="Color.Secondary" Class="mt-1" />
                         <div>
-                            <strong>Windows Restarts or Port Changes:</strong> Plugging controllers into different USB ports or rebooting can alter the hardware enumeration tree.
+                            <strong>Restarts or Port Changes:</strong> Plugging controllers into different USB ports or rebooting can alter the hardware enumeration tree.
                         </div>
                     </div>
                 </div>
@@ -52,7 +52,7 @@
                     HOW STICKLOCK KEEPS YOUR SETUP CONSISTENT
                 </MudText>
                 <div style="font-size: 0.82rem; color: #CBD5E1;">
-                    StickLock remembers your flight sticks by their permanent <strong>USB Hardware GUID</strong>. Even when Windows pushes your Right Stick to <code>js3</code>:
+                    StickLock remembers your flight sticks by their permanent <strong>USB Hardware GUID</strong>. Even when the OS pushes your Right Stick to <code>js3</code>:
                     <ul class="mt-1 mb-0 pl-4" style="line-height: 1.5;">
                         <li>Clicking <strong>FIX &amp; SYNC MAPPINGS</strong> updates your <code>actionmaps.xml</code> so pitch, roll, and weapons point to the exact slot Star Citizen is currently reading (<code>js3</code>).</li>
                         <li>Your physical right hand continues flying right-hand controls seamlessly without manual remapping.</li>

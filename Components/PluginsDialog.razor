@@ -126,11 +126,7 @@
                 Directory.CreateDirectory(pluginsDir);
             }
 
-            Process.Start(new ProcessStartInfo {
-                FileName = "explorer.exe",
-                Arguments = pluginsDir,
-                UseShellExecute = true
-            });
+            BrowserService.OpenFolder(pluginsDir);
         } catch (Exception ex) {
             Snackbar.Add($"Failed to open plugins folder: {ex.Message}", Severity.Error);
         }

@@ -35,7 +35,7 @@ public class GamePluginLoader {
         var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var searchDirs = new[] { _userPluginsDir, _appPluginsDir };
 
-        var diService = serviceProvider.GetService<IDirectInputService>() ?? new DirectInputService();
+        var diService = serviceProvider.GetRequiredService<IDirectInputService>();
 
         foreach (var dir in searchDirs) {
             if (!Directory.Exists(dir)) {

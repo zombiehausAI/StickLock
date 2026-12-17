@@ -31,6 +31,11 @@ public class UpdateServiceTests {
                     ""name"": ""StickLock-v2.5.0-Setup.exe"",
                     ""browser_download_url"": ""https://github.com/zombiehausAI/StickLock/releases/download/v2.5.0/StickLock-v2.5.0-Setup.exe"",
                     ""size"": 42000000
+                },
+                {
+                    ""name"": ""StickLock-v2.5.0-linux-x64.tar.gz"",
+                    ""browser_download_url"": ""https://github.com/zombiehausAI/StickLock/releases/download/v2.5.0/StickLock-v2.5.0-linux-x64.tar.gz"",
+                    ""size"": 38000000
                 }
             ]
         }";
@@ -45,11 +50,14 @@ public class UpdateServiceTests {
 
         var info = await updateService.CheckForUpdateAsync(force: true);
 
+        // The updater picks the release asset that matches the running OS.
+        var expectedAsset = OperatingSystem.IsLinux() ? "StickLock-v2.5.0-linux-x64.tar.gz" : "StickLock-v2.5.0-Setup.exe";
+
         Assert.Equal("2.5.0", info.LatestVersion);
         Assert.True(info.IsUpdateAvailable);
-        Assert.Equal("StickLock-v2.5.0-Setup.exe", info.InstallerFileName);
+        Assert.Equal(expectedAsset, info.InstallerFileName);
         Assert.Contains("New flight axis features", info.ReleaseNotes);
-        Assert.Equal("https://github.com/zombiehausAI/StickLock/releases/download/v2.5.0/StickLock-v2.5.0-Setup.exe", info.DownloadUrl);
+        Assert.Equal($"https://github.com/zombiehausAI/StickLock/releases/download/v2.5.0/{expectedAsset}", info.DownloadUrl);
     }
 
     [Fact]

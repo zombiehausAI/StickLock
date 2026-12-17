@@ -175,8 +175,12 @@ public class UpdateService : IUpdateService {
             if (selected.TryGetProperty("assets", out var assetsProp) && assetsProp.ValueKind == JsonValueKind.Array) {
                 foreach (var asset in assetsProp.EnumerateArray()) {
                     var name = asset.TryGetProperty("name", out var nameProp) ? nameProp.GetString() ?? "" : "";
-                    if (name.EndsWith("-Setup.exe", StringComparison.OrdinalIgnoreCase) ||
-                        name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) {
+                    var isPlatformAsset = OperatingSystem.IsLinux()
+                        ? name.Contains("linux", StringComparison.OrdinalIgnoreCase) &&
+                          (name.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".AppImage", StringComparison.OrdinalIgnoreCase))
+                        : name.EndsWith("-Setup.exe", StringComparison.OrdinalIgnoreCase) ||
+                          name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+                    if (isPlatformAsset) {
                         info.InstallerFileName = name;
                         info.DownloadUrl = asset.TryGetProperty("browser_download_url", out var urlProp) ? urlProp.GetString() ?? "" : "";
                         info.FileSizeBytes = asset.TryGetProperty("size", out var sizeProp) ? sizeProp.GetInt64() : 0;

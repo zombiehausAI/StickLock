@@ -39,12 +39,7 @@ public abstract class GamePluginBase : IGamePlugin {
             return false;
         }
 
-        var procNameWithoutExt = Path.GetFileNameWithoutExtension(ProcessName);
-        try {
-            return Process.GetProcessesByName(procNameWithoutExt).Length > 0;
-        } catch {
-            return false;
-        }
+        return StickLock.Services.GameProcess.IsRunning(ProcessName);
     }
 
     /// <summary>

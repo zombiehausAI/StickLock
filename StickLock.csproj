@@ -1,16 +1,36 @@
 <Project Sdk="Microsoft.NET.Sdk.Razor">
 
   <PropertyGroup>
-    <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <!-- Windows builds the WinForms + WebView2 host; every other OS builds the native Linux (Kestrel + tray) host.
+         Override with -p:IsWindowsBuild=true|false (e.g. to cross-compile the Windows host with EnableWindowsTargeting). -->
+    <IsWindowsBuild Condition="'$(IsWindowsBuild)' == '' and $([MSBuild]::IsOSPlatform('Windows'))">true</IsWindowsBuild>
+    <IsWindowsBuild Condition="'$(IsWindowsBuild)' == ''">false</IsWindowsBuild>
+  </PropertyGroup>
+
+  <PropertyGroup>
     <Nullable>enable</Nullable>
-    <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>StickLock</RootNamespace>
+    <NoWarn>$(NoWarn);MSB3277</NoWarn>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(IsWindowsBuild)' == 'true'">
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
     <ApplicationIcon>wwwroot\icon.ico</ApplicationIcon>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
-    <NoWarn>$(NoWarn);MSB3277</NoWarn>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(IsWindowsBuild)' != 'true'">
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <!-- The UI is purely interactive; keep static-web-asset discovery working for `dotnet run`. -->
+    <StaticWebAssetsEnabled>true</StaticWebAssetsEnabled>
+    <!-- Pulls in _framework/blazor.web.js, which the Web SDK would otherwise add for us. -->
+    <RequiresAspNetWebAssets>true</RequiresAspNetWebAssets>
+    <UsingMicrosoftNETSdkWeb>true</UsingMicrosoftNETSdkWeb>
   </PropertyGroup>
 
   <ItemGroup>
@@ -21,12 +41,29 @@
     <Content Update="wwwroot\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- Platform-specific sources -->
+  <ItemGroup Condition="'$(IsWindowsBuild)' == 'true'">
+    <Compile Remove="Platform\Linux\**" />
+    <RazorComponent Remove="Components\LinuxRoot.razor" />
+    <Content Remove="Components\LinuxRoot.razor" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(IsWindowsBuild)' != 'true'">
+    <Compile Remove="Platform\Windows\**" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Jint" Version="4.17.0" />
-    <PackageReference Include="Microsoft.AspNetCore.Components.WebView.WindowsForms" Version="10.0.120" />
     <PackageReference Include="MudBlazor" Version="9.11.0" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(IsWindowsBuild)' == 'true'">
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebView.WindowsForms" Version="10.0.120" />
     <PackageReference Include="System.Management" Version="10.0.14" />
     <PackageReference Include="Vortice.DirectInput" Version="3.8.3" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(IsWindowsBuild)' != 'true'">
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
 </Project>

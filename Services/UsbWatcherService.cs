@@ -1,4 +1,3 @@
-using System.Management;
 using StickLock.Models;
 
 namespace StickLock.Services;
@@ -10,7 +9,8 @@ public class UsbWatcherService : IUsbWatcherService, IDisposable {
     private readonly IAppConfigService _configService;
     private readonly IActivityLogService _logService;
 
-    private ManagementEventWatcher? _watcher;
+    private readonly IHardwareChangeMonitor _monitor;
+    private bool _started;
     private System.Threading.Timer? _debounceTimer;
     private readonly object _timerLock = new();
     private const int DebounceMs = 1500;
@@ -23,7 +23,9 @@ public class UsbWatcherService : IUsbWatcherService, IDisposable {
         IActionMapsXmlService actionMapsXmlService,
         IStarCitizenDetector starCitizenDetector,
         IAppConfigService configService,
-        IActivityLogService logService) {
+        IActivityLogService logService,
+        IHardwareChangeMonitor monitor) {
+        _monitor = monitor;
         _directInputService = directInputService;
         _actionMapsXmlService = actionMapsXmlService;
         _starCitizenDetector = starCitizenDetector;
@@ -32,41 +34,40 @@ public class UsbWatcherService : IUsbWatcherService, IDisposable {
     }
 
     public void Start() {
-        if (_watcher != null) {
+        if (_started) {
             return;
         }
 
         try {
-            var query = new WqlEventQuery("SELECT * FROM Win32_DeviceChangeEvent");
-            _watcher = new ManagementEventWatcher(query);
-            _watcher.EventArrived += OnDeviceChangeEventArrived;
-            _watcher.Start();
+            _monitor.Changed += OnHardwareChanged;
+            _monitor.Start();
+            _started = true;
             _logService.LogInfo("USB hardware watcher initialized and monitoring.");
         } catch (Exception ex) {
-            _logService.LogWarning($"Could not attach WMI USB watcher: {ex.Message}. Manual sync still available.");
+            _monitor.Changed -= OnHardwareChanged;
+            _logService.LogWarning($"Could not attach USB hardware watcher: {ex.Message}. Manual sync still available.");
         }
     }
 
     public void Stop() {
-        if (_watcher == null) {
+        if (!_started) {
             return;
         }
 
         try {
-            _watcher.Stop();
-            _watcher.EventArrived -= OnDeviceChangeEventArrived;
-            _watcher.Dispose();
-            _watcher = null;
+            _monitor.Changed -= OnHardwareChanged;
+            _monitor.Stop();
         } catch {
             // Ignore teardown errors
         }
+        _started = false;
     }
 
     public async Task TriggerManualScanAsync() {
         await ExecuteScanAndSyncAsync();
     }
 
-    private void OnDeviceChangeEventArrived(object sender, EventArrivedEventArgs e) {
+    private void OnHardwareChanged() {
         lock (_timerLock) {
             _debounceTimer?.Dispose();
             _debounceTimer = new System.Threading.Timer(async _ => {

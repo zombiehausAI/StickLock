@@ -16,9 +16,7 @@ public class EliteDangerousPlugin : IGamePlugin {
     public string IconSvg => "M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5";
     public bool SupportsFlightAxisMode => false;
 
-    public string DefaultBindingsFolder => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "Frontier Developments", "Elite Dangerous", "Options", "Bindings");
+    public string DefaultBindingsFolder => WinePrefixLocator.DefaultEliteBindingsFolder();
 
     public EliteDangerousPlugin(
         IAppConfigService configService,
@@ -77,9 +75,9 @@ public class EliteDangerousPlugin : IGamePlugin {
     }
 
     public bool IsGameRunning() {
-        return Process.GetProcessesByName("EliteDangerous64").Length > 0 ||
-               Process.GetProcessesByName("EliteDangerous32").Length > 0 ||
-               Process.GetProcessesByName("EDLaunch").Length > 0;
+        return GameProcess.IsRunning("EliteDangerous64") ||
+               GameProcess.IsRunning("EliteDangerous32") ||
+               GameProcess.IsRunning("EDLaunch");
     }
 
     public async Task<MappingAlignmentCheck> CheckAlignmentAsync() {

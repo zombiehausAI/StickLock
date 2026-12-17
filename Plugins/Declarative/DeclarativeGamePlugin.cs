@@ -40,7 +40,7 @@ public class DeclarativeGamePlugin : IGamePlugin {
         if (string.IsNullOrWhiteSpace(_manifest.ConfigDirectory)) {
             return string.Empty;
         }
-        return Environment.ExpandEnvironmentVariables(_manifest.ConfigDirectory);
+        return WinePrefixLocator.ExpandPath(_manifest.ConfigDirectory);
     }
 
     public Task<bool> IsInstalledAsync() {
@@ -70,16 +70,7 @@ public class DeclarativeGamePlugin : IGamePlugin {
             return false;
         }
 
-        var procName = _manifest.ProcessName;
-        if (procName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) {
-            procName = procName[..^4];
-        }
-
-        try {
-            return Process.GetProcessesByName(procName).Length > 0;
-        } catch {
-            return false;
-        }
+        return GameProcess.IsRunning(_manifest.ProcessName);
     }
 
     public async Task<MappingAlignmentCheck> CheckAlignmentAsync() {

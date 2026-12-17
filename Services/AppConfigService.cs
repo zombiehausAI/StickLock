@@ -1,12 +1,10 @@
 using System.Text.Json;
-using Microsoft.Win32;
 using StickLock.Models;
 
 namespace StickLock.Services;
 
 public class AppConfigService : IAppConfigService {
-    private const string StartupRegistryKeyName = "StickLock";
-    private const string RunRegistrySubKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private readonly IStartupRegistration? _startupRegistration;
     private readonly string _baseDirectory;
     private readonly string _configFilePath;
     private readonly string _mappingsDirectory;
@@ -47,7 +45,8 @@ public class AppConfigService : IAppConfigService {
         } catch { }
     }
 
-    public AppConfigService(string? customConfigFilePath = null) {
+    public AppConfigService(string? customConfigFilePath = null, IStartupRegistration? startupRegistration = null) {
+        _startupRegistration = startupRegistration;
         if (!string.IsNullOrWhiteSpace(customConfigFilePath)) {
             _configFilePath = customConfigFilePath;
             _baseDirectory = Path.GetDirectoryName(_configFilePath)
@@ -381,6 +380,12 @@ public class AppConfigService : IAppConfigService {
         var knownEnvs = new[] { "LIVE", "PTU", "EPTU", "TECH-PREVIEW", "TECHPREVIEW", "HOTFIX" };
 
         foreach (var env in knownEnvs) {
+            // Paths imported from another OS may use the other separator style; keep whichever one the path uses.
+            var winToken = "\\" + env + "\\";
+            if (currentPath.Contains(winToken, StringComparison.OrdinalIgnoreCase)) {
+                return currentPath.Replace(winToken, "\\" + targetEnvName + "\\", StringComparison.OrdinalIgnoreCase);
+            }
+
             var token = Path.DirectorySeparatorChar + env + Path.DirectorySeparatorChar;
             if (currentPath.Contains(token, StringComparison.OrdinalIgnoreCase)) {
                 return currentPath.Replace(token, Path.DirectorySeparatorChar + targetEnvName + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
@@ -395,8 +400,24 @@ public class AppConfigService : IAppConfigService {
         return currentPath;
     }
 
+    private static readonly string[] ScChannelFolders = { "LIVE", "PTU", "EPTU", "TECH-PREVIEW", "TECHPREVIEW", "HOTFIX" };
+
     public bool TryAutoDetectStarCitizenRoot(out string detectedRoot) {
         detectedRoot = string.Empty;
+
+        if (OperatingSystem.IsLinux()) {
+            WinePrefixLocator.PreferredPrefix = _config.WinePrefixPath;
+            var existing = WinePrefixLocator.GetStarCitizenRootCandidates().Where(Directory.Exists).ToList();
+            // Prefer an install that actually has a channel folder (a real, launched install) over an empty shell.
+            var best = existing.FirstOrDefault(r => ScChannelFolders.Any(c => Directory.Exists(Path.Combine(r, c))))
+                       ?? existing.FirstOrDefault();
+            if (best != null) {
+                detectedRoot = best;
+                return true;
+            }
+            return false;
+        }
+
         var driveLetters = DriveInfo.GetDrives()
             .Where(d => d.IsReady && d.DriveType == DriveType.Fixed)
             .Select(d => d.Name.TrimEnd('\\', '/', ':'))
@@ -426,29 +447,10 @@ public class AppConfigService : IAppConfigService {
     public bool TryAutoDetectStarCitizenPath(out string detectedPath) {
         detectedPath = string.Empty;
         if (TryAutoDetectStarCitizenRoot(out var root)) {
-            var channels = new[] { "LIVE", "PTU", "EPTU", "TECH-PREVIEW", "TECHPREVIEW", "HOTFIX" };
-            foreach (var ch in channels) {
+            foreach (var ch in ScChannelFolders) {
                 var xml = Path.Combine(root, ch, "USER", "Client", "0", "Profiles", "default", "actionmaps.xml");
                 if (File.Exists(xml)) {
                     detectedPath = xml;
-                    return true;
-                }
-            }
-        }
-
-        var driveLetters = new[] { "C", "D", "E", "F", "G" };
-        var candidateSubPaths = new[] {
-            @"Program Files\Roberts Space Industries\StarCitizen\LIVE\USER\Client\0\Profiles\default\actionmaps.xml",
-            @"Roberts Space Industries\StarCitizen\LIVE\USER\Client\0\Profiles\default\actionmaps.xml",
-            @"Games\Roberts Space Industries\StarCitizen\LIVE\USER\Client\0\Profiles\default\actionmaps.xml",
-            @"StarCitizen\LIVE\USER\Client\0\Profiles\default\actionmaps.xml"
-        };
-
-        foreach (var drive in driveLetters) {
-            foreach (var sub in candidateSubPaths) {
-                var full = $@"{drive}:\{sub}";
-                if (File.Exists(full)) {
-                    detectedPath = full;
                     return true;
                 }
             }
@@ -525,21 +527,9 @@ public class AppConfigService : IAppConfigService {
 
     private void ApplyStartupRegistry(bool enable) {
         try {
-            using var key = Registry.CurrentUser.OpenSubKey(RunRegistrySubKey, true);
-            if (key == null) {
-                return;
-            }
-
-            if (enable) {
-                var exePath = Environment.ProcessPath;
-                if (!string.IsNullOrEmpty(exePath)) {
-                    key.SetValue(StartupRegistryKeyName, $"\"{exePath}\" --minimized");
-                }
-            } else {
-                key.DeleteValue(StartupRegistryKeyName, false);
-            }
+            _startupRegistration?.Apply(enable);
         } catch {
-            // Registry access error handled gracefully
+            // Startup registration errors are non-fatal
         }
     }
 }

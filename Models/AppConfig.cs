@@ -22,6 +22,8 @@ public class AppConfig {
     public FlightAxisMode FlightAxisMode { get; set; } = FlightAxisMode.SpaceSim;
     public bool AutoEnsureFlightAxes { get; set; } = true;
     public int MaxBackupsToKeep { get; set; } = 10;
+    /// <summary>Linux only: explicit Wine prefix to search for game installs (otherwise auto-discovered).</summary>
+    public string WinePrefixPath { get; set; } = string.Empty;
     public string UpdateChannel { get; set; } = "Release";
 }
 

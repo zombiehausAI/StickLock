@@ -2,6 +2,7 @@
 @using StickLock.Services
 @inject IUpdateService UpdateService
 @inject ISnackbar Snackbar
+@inject IBrowserService BrowserService
 
 <MudDialog>
     <TitleContent>
@@ -79,7 +80,7 @@
                        OnClick="StartDownloadAndInstallAsync"
                        Class="mfd-title"
                        Style="color: #0B0F19; font-weight: 700;">
-                @(_isDownloading ? "Downloading..." : "Download & Install")
+                @(_isDownloading ? "Downloading..." : (PlatformInfo.IsLinux ? "Open Release Page" : "Download & Install"))
             </MudButton>
         } else {
             <MudButton Variant="Variant.Filled"
@@ -107,6 +108,13 @@
     private string? _downloadedInstallerPath;
 
     private async Task StartDownloadAndInstallAsync() {
+        if (PlatformInfo.IsLinux) {
+            // Linux builds ship as a tarball; there is no in-place installer, so send the user to the release page.
+            BrowserService.OpenUrl("https://github.com/zombiehausAI/StickLock/releases/latest");
+            Cancel();
+            return;
+        }
+
         _isDownloading = true;
         _progress = 0;
         StateHasChanged();
