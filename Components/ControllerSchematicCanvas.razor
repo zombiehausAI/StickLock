@@ -50,7 +50,40 @@
 
     @{
         var activeLayout = GetActiveLayout();
+        var viewSpots = BuildViewSpots(activeLayout);
+        var viewFamilies = BindingFamilies.All
+            .Select(f => (Family: f, Count: viewSpots.Count(v => v.Bound.Count > 0 && v.Family == f)))
+            .Where(x => x.Count > 0)
+            .ToList();
+        var mappedCount = viewSpots.Count(v => v.Bound.Count > 0);
     }
+
+    <!-- View controls: what the pins show, plus a family legend that doubles as a filter -->
+    <div class="d-flex flex-wrap align-center justify-space-between gap-3 mb-3">
+        <div class="d-flex flex-wrap align-center gap-1">
+            @foreach (var (family, count) in viewFamilies) {
+                <button type="button"
+                        class="legend-chip @(_isolatedFamily == family.Key ? "active" : "") @(_isolatedFamily != null && _isolatedFamily != family.Key ? "muted" : "")"
+                        style="--fam: @family.Color"
+                        title="@(_isolatedFamily == family.Key ? "Show all" : $"Show only {family.Label}")"
+                        @onclick="() => ToggleFamily(family.Key)">
+                    <span class="legend-dot"></span>@family.Label <span class="legend-count">@count</span>
+                </button>
+            }
+            @if (viewFamilies.Count == 0) {
+                <span class="mfd-code" style="color: #64748B; font-size: 0.75rem;">No mapped inputs on this view</span>
+            }
+        </div>
+
+        <div class="d-flex align-center gap-3">
+            <div class="module-tab-bar pa-1 rounded d-flex align-center gap-1" title="What each pin shows">
+                <button type="button" class="module-tab-btn @(_labelMode == LabelMode.Numbers ? "active" : "")" @onclick="() => _labelMode = LabelMode.Numbers">Buttons</button>
+                <button type="button" class="module-tab-btn @(_labelMode == LabelMode.Actions ? "active" : "")" @onclick="() => _labelMode = LabelMode.Actions">Actions</button>
+            </div>
+            <MudSwitch T="bool" @bind-Value="_hideUnmapped" Color="Color.Primary" Size="Size.Small" Class="ma-0"
+                       Label="Hide unmapped" />
+        </div>
+    </div>
 
     <!-- High-Resolution Graphic Diagram with Interactive Hotspot Overlay -->
     <div class="diagram-viewport rounded" style="position: relative; width: 100%; max-width: 1000px; margin: 0 auto; background: #0B0F19; border: 1.5px solid rgba(0, 229, 255, 0.2); border-radius: 8px; overflow: hidden; box-shadow: 0 4px 20px rgba(0, 0, 0, 0.6);">
@@ -62,84 +95,159 @@
 
         <!-- Interactive Hotspot Overlays (Positioned directly over callout boxes) -->
         <div style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none;">
-            @foreach (var spot in activeLayout.Hotspots) {
-                var boundItem = FindBoundItem(spot.InputCode);
-                var isBound = boundItem != null;
+            @foreach (var view in viewSpots) {
+                var spot = view.Spot;
+                var isBound = view.Bound.Count > 0;
                 var isSelected = _selectedHotspotId == spot.Id;
                 var isLiveActive = string.Equals(ActivePhysicalInput, spot.InputCode, StringComparison.OrdinalIgnoreCase);
+                var isHovered = _hoverSpotId == spot.Id;
+                var dimmed = _isolatedFamily != null && !(isBound && view.Family.Key == _isolatedFamily) && !isSelected && !isLiveActive;
 
-                <div style="position: absolute; left: @(spot.X)%; top: @(spot.Y)%; transform: translate(-50%, -50%); z-index: 10; pointer-events: auto;">
-                    <MudTooltip Text="@GetTooltipText(spot, boundItem)" Placement="Placement.Top">
-                        <button class="callout-badge @(isBound ? "bound" : "unbound") @(isSelected ? "selected" : "") @(isLiveActive ? "live-active" : "")"
-                                @onclick="() => OnBadgeClicked(spot, boundItem)">
-                            <span class="badge-code">
-                                @FormatDisplayButtonNumber(spot.InputCode)
-                            </span>
-                        </button>
+                if (!isBound && _hideUnmapped && !isSelected && !isLiveActive) {
+                    continue;
+                }
+
+                var showAction = _labelMode == LabelMode.Actions && isBound;
+                var pinText = showAction ? BindingFamilies.ShortActionLabel(view.Bound[0].DisplayAction, PinLabelChars) : FormatDisplayButtonNumber(spot.InputCode);
+
+                <div class="pin-anchor" style="left: @(spot.X)%; top: @(spot.Y)%;">
+                    <MudTooltip Placement="Placement.Top" Delay="150">
+                        <TooltipContent>
+                            <div style="max-width: 300px;">
+                                <div class="mfd-code" style="font-size: 0.72rem; color: #94A3B8;">@spot.Label · @FormatDisplayButtonNumber(spot.InputCode)</div>
+                                @if (isBound) {
+                                    @foreach (var b in view.Bound.Take(4)) {
+                                        var fam = BindingFamilies.Classify(b);
+                                        <div style="margin-top: 3px;">
+                                            <span class="legend-dot" style="--fam: @fam.Color; display: inline-block; vertical-align: middle;"></span>
+                                            <b>@b.DisplayAction</b>
+                                            <span style="color: #94A3B8; font-size: 0.72rem;"> · @b.DisplayCategory@(b.IsInverted ? " · inverted" : "")</span>
+                                        </div>
+                                    }
+                                    @if (view.Bound.Count > 4) {
+                                        <div style="color: #94A3B8; font-size: 0.72rem; margin-top: 3px;">+@(view.Bound.Count - 4) more</div>
+                                    }
+                                } else {
+                                    <div style="margin-top: 3px; color: #94A3B8;">Unmapped · click to assign</div>
+                                }
+                            </div>
+                        </TooltipContent>
+                        <ChildContent>
+                            <button class="callout-badge @(isBound ? "bound" : "unbound") @(showAction ? "wide" : "") @(isSelected ? "selected" : "") @(isLiveActive ? "live-active" : "") @(isHovered ? "hovered" : "") @(dimmed ? "dimmed" : "")"
+                                    style="--fam: @view.Family.Color"
+                                    @onclick="() => OnBadgeClicked(spot, view.Primary)">
+                                <span class="badge-code">@pinText</span>
+                            </button>
+                        </ChildContent>
                     </MudTooltip>
+                    @if (view.Bound.Count > 1) {
+                        <span class="pin-multi" title="@view.Bound.Count bindings">+@(view.Bound.Count - 1)</span>
+                    }
                 </div>
             }
         </div>
     </div>
 
     <!-- Active Control Inspector Bar (Instant Feedback on Click or Physical Press) -->
-    <div class="mt-3 pa-3 rounded d-flex flex-wrap align-center justify-space-between gap-3"
+    <div class="mt-3 pa-3 rounded"
          style="background: rgba(15, 23, 42, 0.85); border: 1.5px solid rgba(0, 229, 255, 0.25);">
         @if (_selectedHotspot != null) {
-            var bound = FindBoundItem(_selectedHotspot.InputCode);
-            <div class="d-flex align-center gap-3">
-                <div class="hotspot-preview-badge">
-                    <span class="mfd-code font-weight-bold" style="color: #FFD700; font-size: 0.95rem;">
-                        @_selectedHotspot.InputCode.ToUpperInvariant()
-                    </span>
-                </div>
-                <div>
-                    <div class="d-flex align-center gap-2">
-                        <MudText Typo="Typo.subtitle2" Class="mfd-title" Style="color: #00E5FF; font-weight: 700;">
-                            @_selectedHotspot.Label
-                        </MudText>
-                        <MudChip T="string" Color="Color.Primary" Size="Size.Small" Variant="Variant.Outlined" Style="font-size: 0.65rem; height: 18px;">
-                            @_selectedHotspot.ModuleName
-                        </MudChip>
+            var boundList = FindBoundItems(_selectedHotspot.InputCode);
+            <div class="d-flex flex-wrap align-start justify-space-between gap-3">
+                <div class="d-flex align-center gap-3">
+                    <div class="hotspot-preview-badge">
+                        <span class="mfd-code font-weight-bold" style="color: #FFD700; font-size: 0.95rem;">
+                            @_selectedHotspot.InputCode.ToUpperInvariant()
+                        </span>
                     </div>
-                    <MudText Typo="Typo.caption" Style="color: #94A3B8;">
-                        @if (bound != null) {
-                            <span>Mapped to: <b style="color: #10B981;">@bound.DisplayCategory &gt; @bound.DisplayAction</b></span>
+                    <div>
+                        <div class="d-flex align-center gap-2">
+                            <MudText Typo="Typo.subtitle2" Class="mfd-title" Style="color: #00E5FF; font-weight: 700;">
+                                @_selectedHotspot.Label
+                            </MudText>
+                            <MudChip T="string" Color="Color.Primary" Size="Size.Small" Variant="Variant.Outlined" Style="font-size: 0.65rem; height: 18px;">
+                                @_selectedHotspot.ModuleName
+                            </MudChip>
+                        </div>
+                        @if (boundList.Count == 0) {
+                            <MudText Typo="Typo.caption" Style="color: #64748B;">Not currently mapped in active actionmaps.xml</MudText>
                         } else {
-                            <span style="color: #64748B;">Not currently mapped in active actionmaps.xml</span>
+                            <MudText Typo="Typo.caption" Style="color: #94A3B8;">@boundList.Count @(boundList.Count == 1 ? "binding" : "bindings")</MudText>
                         }
-                    </MudText>
+                    </div>
                 </div>
-            </div>
 
-            <div class="d-flex align-center gap-2">
-                @if (bound != null) {
-                    <MudButton Variant="Variant.Outlined"
-                               Color="Color.Error"
-                               Size="Size.Small"
-                               StartIcon="@Icons.Material.Filled.Clear"
-                               OnClick="() => ClearSelectedBindingAsync(bound)">
-                        Clear
-                    </MudButton>
-                }
-                <MudButton Variant="Variant.Filled"
+                <MudButton Variant="@(boundList.Count > 0 ? Variant.Outlined : Variant.Filled)"
                            Color="Color.Primary"
                            Size="Size.Small"
-                           StartIcon="@Icons.Material.Filled.Edit"
-                           OnClick="() => RebindSelectedAsync(_selectedHotspot, bound)"
-                           Style="color: #0B0F19; font-weight: 700;">
-                    @(bound != null ? "Rebind Action" : "Map Action")
+                           StartIcon="@Icons.Material.Filled.Add"
+                           OnClick="() => RebindSelectedAsync(_selectedHotspot, null)"
+                           Style="@(boundList.Count > 0 ? "" : "color: #0B0F19; font-weight: 700;")">
+                    @(boundList.Count > 0 ? "Add Another Action" : "Map Action")
                 </MudButton>
             </div>
+
+            @if (boundList.Count > 0) {
+                <div class="inspector-rows mt-2">
+                    @foreach (var b in boundList) {
+                        var fam = BindingFamilies.Classify(b);
+                        <div class="inspector-row" style="--fam: @fam.Color">
+                            <span class="legend-dot"></span>
+                            <div class="inspector-text">
+                                <span class="inspector-action">@b.DisplayAction</span>
+                                <span class="inspector-meta">
+                                    @b.DisplayCategory
+                                    @if (b.IsInverted) { <span class="inspector-tag">inverted</span> }
+                                    @if (!string.IsNullOrWhiteSpace(b.MultiTap)) { <span class="inspector-tag">tap ×@b.MultiTap</span> }
+                                </span>
+                            </div>
+                            <MudTooltip Text="Rebind this action">
+                                <MudIconButton Icon="@Icons.Material.Filled.Edit" Size="Size.Small" Color="Color.Primary"
+                                               OnClick="() => RebindSelectedAsync(_selectedHotspot, b)" />
+                            </MudTooltip>
+                            <MudTooltip Text="Clear this binding">
+                                <MudIconButton Icon="@Icons.Material.Filled.Clear" Size="Size.Small" Color="Color.Error"
+                                               OnClick="() => ClearSelectedBindingAsync(b)" />
+                            </MudTooltip>
+                        </div>
+                    }
+                </div>
+            }
         } else {
             <div class="d-flex align-center gap-2">
                 <MudIcon Icon="@Icons.Material.Filled.TouchApp" Color="Color.Primary" Size="Size.Small" />
                 <MudText Typo="Typo.body2" Style="color: #94A3B8;">
-                    Click any button box above to inspect or rebind, or press any button on your physical flight controller to locate it in real time!
+                    Click any pin or list entry to inspect or rebind it, or press a button on your physical controller to locate it in real time.
                 </MudText>
             </div>
         }
     </div>
+
+    <!-- Compact list of everything mapped on this view; hovering a row lights up its pin -->
+    @if (mappedCount > 0) {
+        <div class="mt-3">
+            <div class="mfd-code mb-1" style="color: #94A3B8; font-size: 0.72rem; letter-spacing: 1px;">
+                MAPPED ON THIS VIEW · @mappedCount
+            </div>
+            <div class="binding-list">
+                @foreach (var group in viewSpots.Where(v => v.Bound.Count > 0).GroupBy(v => v.Family).OrderBy(g => BindingFamilies.All.ToList().IndexOf(g.Key))) {
+                    <div class="binding-group" style="--fam: @group.Key.Color">
+                        <div class="binding-group-title"><span class="legend-dot"></span>@group.Key.Label</div>
+                        @foreach (var view in group.OrderBy(v => SortKey(v.Spot.InputCode))) {
+                            <button type="button"
+                                    class="binding-row @(_selectedHotspotId == view.Spot.Id ? "selected" : "") @(_isolatedFamily != null && _isolatedFamily != view.Family.Key ? "muted" : "")"
+                                    @onmouseenter="() => _hoverSpotId = view.Spot.Id"
+                                    @onmouseleave="() => _hoverSpotId = null"
+                                    @onclick="() => OnBadgeClicked(view.Spot, view.Primary)">
+                                <span class="binding-code">@FormatDisplayButtonNumber(view.Spot.InputCode)</span>
+                                <span class="binding-action">@view.Bound[0].DisplayAction@(view.Bound.Count > 1 ? $"  (+{view.Bound.Count - 1})" : "")</span>
+                            </button>
+                        }
+                    </div>
+                }
+            </div>
+        </div>
+    }
 </div>
 
 <style>
@@ -249,6 +357,167 @@
         border: 1px solid #FFD700;
         border-radius: 6px;
     }
+    .pin-anchor {
+        position: absolute;
+        transform: translate(-50%, -50%);
+        z-index: 10;
+        pointer-events: auto;
+    }
+    .pin-multi {
+        position: absolute;
+        top: -7px;
+        right: -9px;
+        min-width: 16px;
+        height: 14px;
+        padding: 0 3px;
+        border-radius: 7px;
+        background: #0B0F19;
+        border: 1px solid var(--fam, #94A3B8);
+        color: #E2E8F0;
+        font-family: 'Consolas', monospace;
+        font-size: 0.55rem;
+        line-height: 12px;
+        text-align: center;
+        pointer-events: none;
+        z-index: 80;
+    }
+    .callout-badge.bound {
+        border-color: var(--fam, #10B981);
+        background: color-mix(in srgb, var(--fam, #10B981) 22%, rgba(11, 15, 25, 0.95));
+        box-shadow: 0 0 8px color-mix(in srgb, var(--fam, #10B981) 55%, transparent);
+    }
+    .callout-badge.bound .badge-code {
+        color: #F1F5F9;
+    }
+    .callout-badge.bound:hover {
+        border-color: var(--fam, #34D399);
+        box-shadow: 0 0 16px var(--fam, rgba(16, 185, 129, 0.95));
+    }
+    .callout-badge.unbound {
+        opacity: 0.55;
+        border-color: rgba(100, 116, 139, 0.6);
+    }
+    .callout-badge.unbound .badge-code {
+        color: #94A3B8;
+    }
+    .callout-badge.unbound:hover {
+        opacity: 1;
+    }
+    .callout-badge.wide {
+        /* Fits between the number printed in the diagram's callout box and the box's right edge. */
+        max-width: 80px;
+        font-size: 0.56rem;
+        margin-left: 12px;
+    }
+    .callout-badge.wide .badge-code {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .callout-badge.hovered {
+        transform: scale(1.3);
+        z-index: 65;
+        box-shadow: 0 0 18px var(--fam, #00E5FF), 0 0 34px color-mix(in srgb, var(--fam, #00E5FF) 60%, transparent);
+    }
+    .callout-badge.dimmed {
+        opacity: 0.16;
+        filter: grayscale(0.7);
+    }
+    .legend-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 10px;
+        border-radius: 999px;
+        border: 1px solid color-mix(in srgb, var(--fam) 55%, transparent);
+        background: color-mix(in srgb, var(--fam) 10%, rgba(11, 15, 25, 0.9));
+        color: #E2E8F0;
+        font-family: inherit;
+        font-size: 0.72rem;
+        cursor: pointer;
+        transition: all 0.15s ease-in-out;
+    }
+    .legend-chip:hover { border-color: var(--fam); }
+    .legend-chip.active {
+        background: color-mix(in srgb, var(--fam) 35%, rgba(11, 15, 25, 0.9));
+        border-color: var(--fam);
+        box-shadow: 0 0 10px color-mix(in srgb, var(--fam) 50%, transparent);
+    }
+    .legend-chip.muted { opacity: 0.4; }
+    .legend-count { color: #94A3B8; font-family: 'Consolas', monospace; font-size: 0.66rem; }
+    .legend-dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: var(--fam, #94A3B8);
+        box-shadow: 0 0 6px var(--fam, #94A3B8);
+        flex: 0 0 auto;
+    }
+    .inspector-rows { display: flex; flex-direction: column; gap: 4px; }
+    .inspector-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 2px 6px 2px 10px;
+        border-left: 3px solid var(--fam, #94A3B8);
+        background: color-mix(in srgb, var(--fam, #94A3B8) 7%, transparent);
+        border-radius: 3px;
+    }
+    .inspector-row .legend-dot { display: none; }
+    .inspector-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+    .inspector-action { color: #F1F5F9; font-size: 0.85rem; font-weight: 600; }
+    .inspector-meta { color: #94A3B8; font-size: 0.72rem; }
+    .inspector-tag {
+        margin-left: 6px;
+        padding: 0 6px;
+        border: 1px solid rgba(245, 158, 11, 0.6);
+        border-radius: 8px;
+        color: #FCD34D;
+        font-size: 0.65rem;
+    }
+    .binding-list {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+        gap: 10px 16px;
+    }
+    .binding-group { min-width: 0; }
+    .binding-group-title {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 3px;
+        color: var(--fam);
+        font-size: 0.7rem;
+        font-weight: 700;
+        letter-spacing: 0.8px;
+        text-transform: uppercase;
+    }
+    .binding-row {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        width: 100%;
+        padding: 2px 6px;
+        background: transparent;
+        border: none;
+        border-left: 2px solid color-mix(in srgb, var(--fam) 50%, transparent);
+        color: #CBD5E1;
+        text-align: left;
+        font-family: inherit;
+        font-size: 0.78rem;
+        cursor: pointer;
+    }
+    .binding-row:hover { background: color-mix(in srgb, var(--fam) 16%, transparent); color: #FFF; }
+    .binding-row.selected { background: color-mix(in srgb, var(--fam) 26%, transparent); color: #FFF; }
+    .binding-row.muted { opacity: 0.35; }
+    .binding-code {
+        flex: 0 0 44px;
+        color: var(--fam);
+        font-family: 'Consolas', monospace;
+        font-size: 0.72rem;
+        font-weight: 700;
+    }
+    .binding-action { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     @@keyframes pulse-gold {
         0% { box-shadow: 0 0 10px #FFD700, 0 0 20px rgba(255, 215, 0, 0.4); }
         50% { box-shadow: 0 0 22px #FFD700, 0 0 40px rgba(255, 215, 0, 0.8); }
@@ -284,6 +553,67 @@
     private string? _selectedHotspotId = null;
     private ControllerHotspot? _selectedHotspot = null;
     private string? _lastHandledInput = null;
+
+    private enum LabelMode { Numbers, Actions }
+
+    private sealed record ViewSpot(ControllerHotspot Spot, List<ControllerMappingItem> Bound, BindingFamily Family) {
+        public ControllerMappingItem? Primary => Bound.Count > 0 ? Bound[0] : null;
+    }
+
+    private const int PinLabelChars = 12;
+
+    private LabelMode _labelMode = LabelMode.Numbers;
+    private bool _hideUnmapped = false;
+    private string? _isolatedFamily = null;
+    private string? _hoverSpotId = null;
+
+    private void ToggleFamily(string key) {
+        _isolatedFamily = _isolatedFamily == key ? null : key;
+    }
+
+    private List<ViewSpot> BuildViewSpots(ControllerLayoutDefinition layout) {
+        return layout.Hotspots.Select(h => {
+            var bound = FindBoundItems(h.InputCode);
+            var family = bound.Count > 0 ? BindingFamilies.Classify(bound[0]) : BindingFamilies.Other;
+            return new ViewSpot(h, bound, family);
+        }).ToList();
+    }
+
+    /// <summary>
+    /// Every binding on this input, de-duplicated. Star Citizen often binds one physical input in several action
+    /// maps (e.g. one in cockpit/seat and one in flight), and several maps repeat the same action.
+    /// </summary>
+    private List<ControllerMappingItem> FindBoundItems(string inputCode) {
+        if (Mappings.Count == 0 || string.IsNullOrWhiteSpace(inputCode)) {
+            return new List<ControllerMappingItem>();
+        }
+
+        var clean = inputCode.Trim().ToLowerInvariant();
+        return Mappings
+            .Where(m => m.StickInstance == StickSlot && CodeMatches(m.InputCode, clean))
+            .GroupBy(m => (m.DisplayCategory, m.DisplayAction))
+            .Select(g => g.First())
+            .ToList();
+    }
+
+    private static bool CodeMatches(string mappingCode, string cleanInput) {
+        var mCode = mappingCode.ToLowerInvariant();
+        if (mCode == cleanInput) {
+            return true;
+        }
+
+        // Strip device prefix (e.g. js1_button1 -> button1, kb1_w -> w, mo1_mouse1 -> mouse1, gp1_button_a -> button_a)
+        var uIdx = mCode.IndexOf('_');
+        return uIdx >= 0 && mCode[(uIdx + 1)..] == cleanInput;
+    }
+
+    /// <summary>Numeric-aware sort so B2 comes before B10.</summary>
+    private static (int, int, string) SortKey(string inputCode) {
+        var lower = inputCode.ToLowerInvariant();
+        var digits = new string(lower.Where(char.IsDigit).ToArray());
+        var hasNumber = int.TryParse(digits, out var n);
+        return (hasNumber ? 0 : 1, hasNumber ? n : 0, lower);
+    }
 
     private IEnumerable<ControllerHotspot> GetAllHotspots() {
         if (Layout.SubModules == null || Layout.SubModules.Count == 0) {
@@ -334,35 +664,6 @@
         return Layout;
     }
 
-    private ControllerMappingItem? FindBoundItem(string inputCode) {
-        if (Mappings.Count == 0 || string.IsNullOrWhiteSpace(inputCode)) {
-            return null;
-        }
-
-        var cleanInput = inputCode.Trim().ToLowerInvariant();
-        return Mappings.FirstOrDefault(m => {
-            if (m.StickInstance != StickSlot) {
-                return false;
-            }
-
-            var mCode = m.InputCode.ToLowerInvariant();
-            if (mCode == cleanInput) {
-                return true;
-            }
-
-            // Strip device prefix (e.g. js1_button1 -> button1, kb1_w -> w, mo1_mouse1 -> mouse1, gp1_button_a -> button_a)
-            var uIdx = mCode.IndexOf('_');
-            if (uIdx >= 0) {
-                var unprefixed = mCode[(uIdx + 1)..];
-                if (unprefixed == cleanInput) {
-                    return true;
-                }
-            }
-
-            return false;
-        });
-    }
-
     private string FormatDisplayButtonNumber(string inputCode) {
         var lower = inputCode.ToLowerInvariant();
         if (lower.StartsWith("button")) {
@@ -385,13 +686,6 @@
             return $"N{lower.Replace("np_", "").ToUpperInvariant()}";
         }
         return inputCode.ToUpperInvariant();
-    }
-
-    private string GetTooltipText(ControllerHotspot spot, ControllerMappingItem? boundItem) {
-        if (boundItem != null) {
-            return $"{spot.Label} ({spot.InputCode})\n→ BOUND TO: {boundItem.DisplayCategory} > {boundItem.DisplayAction}";
-        }
-        return $"{spot.Label} ({spot.InputCode})\n[Unmapped - Click to Assign]";
     }
 
     private void OnBadgeClicked(ControllerHotspot spot, ControllerMappingItem? boundItem) {
