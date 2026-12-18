@@ -101,7 +101,7 @@ if (-not $appVersion) {
     }
 }
 if (-not $appVersion) {
-    $appVersion = "1.3.0"
+    $appVersion = "2.0.0"
 }
 
 Write-Host "===========================================================" -ForegroundColor Cyan
@@ -161,7 +161,7 @@ if (-not $SkipTests) {
 # -------------------------------------------------------------
 Write-Host "`n[3/4] Publishing self-enclosed StickLock application ($Configuration)..." -ForegroundColor Cyan
 
-$cleanNumericVersion = "1.3.0"
+$cleanNumericVersion = "2.0.0"
 if ($appVersion -match '^(\d+\.\d+(\.\d+)?)') {
     $cleanNumericVersion = $Matches[1]
 }

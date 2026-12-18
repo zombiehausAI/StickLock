@@ -1,6 +1,6 @@
 ; Inno Setup Script for StickLock
 #ifndef MyAppVersion
-#define MyAppVersion "1.3.0"
+#define MyAppVersion "2.0.0"
 #endif
 #ifndef MySourceDir
 #define MySourceDir "..\artifacts\staging\StickLock"
