@@ -10,98 +10,42 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    name: Build & Package Release (Windows)
-    runs-on: windows-latest
+  version:
+    name: Read Release Version
+    runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
 
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '10.0.x'
-
-      - name: Run Tests
-        run: dotnet test StickLock.Tests/StickLock.Tests.csproj --configuration Release --nologo -v normal
 
       - name: Extract Release Version
         id: version
-        shell: pwsh
         run: |
-          $json = Get-Content version.json -Raw | ConvertFrom-Json
-          $ver = "$($json.major).$($json.minor).$($json.patch)"
-          Write-Host "Building Release Version: $ver"
-          "version=$ver" >> $env:GITHUB_OUTPUT
-
-      - name: Publish Self-Contained App
-        run: >
-          dotnet publish StickLock.csproj
-          --configuration Release
-          --runtime win-x64
-          --self-contained true
-          -p:GitBranch=main
-          -p:Version=${{ steps.version.outputs.version }}
-          -p:InformationalVersion=${{ steps.version.outputs.version }}
-          -o artifacts/staging/StickLock
-
-      - name: Install Inno Setup
-        shell: pwsh
-        run: |
-          choco install innosetup --no-progress --yes
-
-      - name: Compile Installer
-        shell: pwsh
-        run: |
-          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue)?.Source
-          if (-not $iscc) {
-            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          }
-          if (-not (Test-Path $iscc)) {
-            $iscc = "C:\Program Files\Inno Setup 6\ISCC.exe"
-          }
-          $ver = "${{ steps.version.outputs.version }}"
-          Write-Host "Compiling installer with $iscc for version $ver..."
-          & $iscc /DMyAppVersion="$ver" installer/StickLock.iss
-
-      - name: Create Portable Zip
-        shell: pwsh
-        run: |
-          $ver = "${{ steps.version.outputs.version }}"
-          $zip = "artifacts/StickLock-v$ver-win-x64.zip"
-          Compress-Archive -Path "artifacts/staging/StickLock/*" -DestinationPath $zip -Force
-
-      - name: Upload Windows Packages
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-packages
-          path: |
-            artifacts/StickLock-v*-Setup.exe
-            artifacts/StickLock-v*-win-x64.zip
-          if-no-files-found: error
+          major=$(grep -oP '"major"\s*:\s*\K\d+' version.json)
+          minor=$(grep -oP '"minor"\s*:\s*\K\d+' version.json)
+          patch=$(grep -oP '"patch"\s*:\s*\K\d+' version.json)
+          echo "Building Release Version: $major.$minor.$patch"
+          echo "version=$major.$minor.$patch" >> "$GITHUB_OUTPUT"
 
   linux:
     name: Linux Packages
-    needs: build
+    needs: version
     uses: ./.github/workflows/linux-package.yml
     with:
-      version: ${{ needs.build.outputs.version }}
+      version: ${{ needs.version.outputs.version }}
 
   publish:
     name: Publish GitHub Release
-    needs: [build, linux]
+    needs: [version, linux]
     runs-on: ubuntu-latest
 
     steps:
       - name: Download Packages
         uses: actions/download-artifact@v4
         with:
-          pattern: '*-packages'
+          pattern: 'linux-packages'
           merge-multiple: true
           path: artifacts
 
@@ -111,14 +55,12 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ needs.build.outputs.version }}
-          name: StickLock v${{ needs.build.outputs.version }}
+          tag_name: v${{ needs.version.outputs.version }}
+          name: StickLock v${{ needs.version.outputs.version }}
           draft: false
           prerelease: false
           generate_release_notes: true
           files: |
-            artifacts/StickLock-v*-Setup.exe
-            artifacts/StickLock-v*-win-x64.zip
             artifacts/StickLock-v*-linux-x64.tar.gz
             artifacts/checksums.sha256
         env:

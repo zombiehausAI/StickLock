@@ -160,7 +160,7 @@ public class UpdateService : IUpdateService {
             }
 
             if (matchedRelease == null) {
-                info.ErrorMessage = "No releases found on GitHub.";
+                info.ErrorMessage = "No release with a package for this platform was found on GitHub.";
                 _cachedUpdateInfo = info;
                 return info;
             }

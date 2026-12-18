@@ -4,9 +4,11 @@
 
 # StickLock
 
+> **Platform status:** Linux is the supported platform and the only one released after v1.3.0. The Windows build is **frozen at [v1.3.0](https://github.com/zombiehausAI/StickLock/releases/tag/v1.3.0)**: it is no longer built, tested or released, and Windows copies will not be offered newer versions. The Windows host code stays in the repository, but is unmaintained.
+
 [![Release Build](https://img.shields.io/github/actions/workflow/status/zombiehausAI/StickLock/release.yml?branch=main&label=Release%20Build&logo=github)](https://github.com/zombiehausAI/StickLock/releases/latest)
 [![Download Latest](https://img.shields.io/github/v/release/zombiehausAI/StickLock?color=00E5FF&label=Download%20Latest&logo=github)](https://github.com/zombiehausAI/StickLock/releases/latest)
-[![Windows](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-blue?logo=windows)](https://microsoft.com)
+[![Windows](https://img.shields.io/badge/Windows-frozen%20at%20v1.3.0-lightgrey?logo=windows)](https://github.com/zombiehausAI/StickLock/releases/tag/v1.3.0)
 [![Linux](https://img.shields.io/badge/Platform-Linux%20(native%20%2B%20Wine%2FProton)-yellow?logo=linux&logoColor=white)](#linux-native--wine-games)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0-purple?logo=dotnet)](https://dotnet.microsoft.com)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
@@ -72,7 +74,7 @@ StickLock runs quietly in the system tray, monitors USB hardware changes in real
   - **Release (Stable)**: Production-ready releases built from `main`.
   - **Beta**: Pre-releases built from a `dev` branch, when one is in use.
   - **Alpha**: Early-access pre-releases built from `feature/*` branches, when one is in use.
-- **Windows**: downloads the installer with live progress and applies the update in place.
+- **Windows**: frozen at v1.3.0; no further Windows releases are published, so there is nothing to update to.
 - **Linux**: finds the matching `linux-x64.tar.gz` release and, on **Update**, downloads it with a progress bar, verifies its SHA-256, installs it per-user (no root) and relaunches.
 
 ### 🛡️ Immune Storage & Process Protection
@@ -141,6 +143,7 @@ tar xf artifacts/StickLock-v*-linux-x64.tar.gz && ./StickLock/install.sh
 StickLock includes an automated pipeline script for development, continuous integration, and packaging:
 
 ```powershell
+# Windows only, unmaintained since v1.3.0.
 # Full release cycle: Clean -> Unit Tests -> Self-Contained Publish -> ZIP, Windows Setup Installer (EXE), & SHA256 Checksums
 .\Build-And-Package.ps1
 
@@ -164,18 +167,16 @@ StickLock includes an automated pipeline script for development, continuous inte
 v1.1.0-alpha.X     v1.1.0
 ```
 
-- **`main` (Release)**: Validated software. Every push builds Windows and Linux packages and publishes an official GitHub Release.
+- **`main` (Release)**: Validated software. Every push builds the Linux tarball and publishes an official GitHub Release.
 - **`feature/*` (Alpha)** and optionally **`dev` (Beta)**: Opt-in branches. Pushing one builds the same packages as a GitHub *pre-release* (`-alpha.N` / `-beta.N`), which testers can pick from the in-app update track. Merge into `main` when done and delete the branch.
 - **Version tracking**: `version.json` holds the version; `.githooks/pre-commit` and `scripts/increment-dev-version.ps1` bump the build number on non-`main` branches (`git config core.hooksPath .githooks`).
 - **GitHub Actions CI/CD**:
-  - `.github/workflows/release.yml` (push to `main`): tests and builds the Windows `win-x64` zip and Inno Setup installer, builds the Linux tarball, then publishes one release with all of them plus `checksums.sha256`.
+  - `.github/workflows/release.yml` (push to `main`): tests and builds the Linux tarball, then publishes a release with it plus `checksums.sha256`.
   - `.github/workflows/dev-build.yml` (push to `dev` or `feature/*`): the same pipeline, published as a pre-release.
   - `.github/workflows/linux-package.yml`: reusable job that runs the test suite on Linux and builds the tarball (`scripts/build-linux.sh`).
 
 ### Build Artifacts Output
 Artifacts are generated in the `artifacts/` folder:
-- `StickLock-v<version>-win-x64.zip` — Standalone portable archive.
-- `StickLock-v<version>-Setup.exe` — Windows Setup installer executable.
 - `StickLock-v<version>-linux-x64.tar.gz` — Linux self-contained tarball with a per-user `install.sh`.
 - `checksums.sha256` — SHA256 integrity manifest.
 
