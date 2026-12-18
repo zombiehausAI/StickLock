@@ -398,7 +398,7 @@ Set-Content -Path $uninstallerScript -Value $uninstallerContent -Encoding utf8
 
 # Register in Windows Add/Remove Programs (HKCU uninstall)
 try {
-    $displayVersion = "1.2.0"
+    $displayVersion = "1.3.0"
     $vFile = Join-Path $InstallPath "version.json"
     if (-not (Test-Path $vFile)) {
         $vFile = Join-Path $sourceDirFinal "version.json"

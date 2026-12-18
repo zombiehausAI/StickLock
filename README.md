@@ -73,7 +73,7 @@ StickLock runs quietly in the system tray, monitors USB hardware changes in real
   - **Beta**: Pre-releases built from a `dev` branch, when one is in use.
   - **Alpha**: Early-access pre-releases built from `feature/*` branches, when one is in use.
 - **Windows**: downloads the installer with live progress and applies the update in place.
-- **Linux**: finds the matching release package and opens the release page (installing an RPM or tarball needs your package manager or `install.sh`).
+- **Linux**: finds the matching `linux-x64.tar.gz` release and, on **Update**, downloads it with a progress bar, verifies its SHA-256, installs it per-user (no root) and relaunches.
 
 ### 🛡️ Immune Storage & Process Protection
 - **Immune User Storage**: All configurations, custom profiles, and backups reside in `~/.sticklock/` (`%USERPROFILE%\.sticklock\` on Windows), completely outside game folders to ensure immunity from game updates or folder wipes.
@@ -102,31 +102,35 @@ dotnet run --project StickLock.csproj -- --minimized --no-window   # tray only
 dotnet test                                        # runs the full suite on Linux
 ```
 
-**Install from a release** (self-contained, no .NET runtime needed). Each release ships two Linux packages:
+**Install from a release** (self-contained, no .NET runtime needed, **no root/sudo at any point**). Linux releases ship as a single tarball, `StickLock-v<version>-linux-x64.tar.gz`. StickLock installs into your home folder: app in `~/.local/opt/StickLock`, menu entry in `~/.local/share/applications`, settings in `~/.sticklock`.
 
 ```bash
-# RPM (Fedora, openSUSE, RHEL-family): installs to /usr/lib/sticklock, adds a `sticklock` command and menu entry
-sudo zypper install ./StickLock-v<version>-linux-x86_64.rpm      # openSUSE
-sudo dnf install ./StickLock-v<version>-linux-x86_64.rpm         # Fedora
+# 1. Install: download the tarball from the Releases page, then
+tar xf StickLock-v<version>-linux-x64.tar.gz
+./StickLock/install.sh
 
-# tar.gz (any distro): per-user install, no root
-tar xf StickLock-v<version>-linux-x64.tar.gz && ./StickLock/install.sh
+# 2. Status: installed version, paths, running state, and whether a newer release exists
+~/.local/opt/StickLock/install.sh status            # add --offline to skip the GitHub check
+
+# 3. Update: downloads the newest release, verifies its SHA-256, and swaps it in (settings are untouched)
+~/.local/opt/StickLock/install.sh update            # add --pre to include pre-releases, --yes to skip the prompt
+
+# 4. Uninstall: removes the app, menu entry and autostart entry; keeps ~/.sticklock
+~/.local/opt/StickLock/install.sh uninstall         # add --purge to also delete your settings
 ```
 
-Verify downloads against `checksums.sha256`. The Linux build runs with invariant globalization, so it needs no ICU package.
+StickLock also checks GitHub for newer tarball releases on its own and shows the update dialog; **Download & Install** there shows download progress, verifies the SHA-256, installs it and relaunches the app (a desktop notification confirms the new version). You can still update manually by extracting a newer tarball and running its `./StickLock/install.sh`. Verify downloads against `checksums.sha256`. The Linux build runs with invariant globalization, so it needs no ICU package.
 
-**Build the packages yourself**
+**Build the tarball yourself**
 
 ```bash
 scripts/build-linux.sh              # -> artifacts/StickLock-v<version>-linux-x64.tar.gz
-scripts/build-rpm.sh                # -> artifacts/StickLock-v<version>-linux-x86_64.rpm (needs rpmbuild; run after build-linux.sh)
-tar xf artifacts/StickLock-v*-linux-x64.tar.gz && ./StickLock/install.sh    # per-user install, no root
-./StickLock/install.sh --uninstall  # removes the app, keeps ~/.sticklock
+tar xf artifacts/StickLock-v*-linux-x64.tar.gz && ./StickLock/install.sh
 ```
 
 **Optional desktop helpers** (everything degrades gracefully without them): `zenity` or `kdialog` (file/folder pickers), `notify-send` (notifications), `wl-copy` / `xclip` / `xsel` (clipboard; the browser clipboard is the fallback), `libayatana-appindicator3` (tray icon; without it StickLock exits when its window closes), and a Chromium-based browser (app-style window).
 
-**Command-line flags**: `--minimized` / `-m` (start in the tray), `--no-window`, `--no-tray`. "Launch at login" writes `~/.config/autostart/sticklock.desktop`. Self-update on Linux opens the GitHub release page rather than replacing files in place.
+**Command-line flags**: `--minimized` / `-m` (start in the tray), `--no-window`, `--no-tray`. "Launch at login" writes `~/.config/autostart/sticklock.desktop`. Self-update on Linux runs the installed `install.sh update` (falling back to the GitHub release page if StickLock was not installed with `install.sh`, e.g. run from source).
 
 > The Windows build keeps its WinForms + WebView2 host. The project builds that host on Windows; everywhere else it builds the Linux host. Force either with `-p:IsWindowsBuild=true|false` (cross-compiling the Windows host from Linux also needs `-p:EnableWindowsTargeting=true`).
 
@@ -164,16 +168,15 @@ v1.1.0-alpha.X     v1.1.0
 - **`feature/*` (Alpha)** and optionally **`dev` (Beta)**: Opt-in branches. Pushing one builds the same packages as a GitHub *pre-release* (`-alpha.N` / `-beta.N`), which testers can pick from the in-app update track. Merge into `main` when done and delete the branch.
 - **Version tracking**: `version.json` holds the version; `.githooks/pre-commit` and `scripts/increment-dev-version.ps1` bump the build number on non-`main` branches (`git config core.hooksPath .githooks`).
 - **GitHub Actions CI/CD**:
-  - `.github/workflows/release.yml` (push to `main`): tests and builds the Windows `win-x64` zip and Inno Setup installer, builds the Linux tarball and RPM, then publishes one release with all of them plus `checksums.sha256`.
+  - `.github/workflows/release.yml` (push to `main`): tests and builds the Windows `win-x64` zip and Inno Setup installer, builds the Linux tarball, then publishes one release with all of them plus `checksums.sha256`.
   - `.github/workflows/dev-build.yml` (push to `dev` or `feature/*`): the same pipeline, published as a pre-release.
-  - `.github/workflows/linux-package.yml`: reusable job that runs the test suite on Linux and builds the tarball and RPM (`scripts/build-linux.sh`, `scripts/build-rpm.sh`).
+  - `.github/workflows/linux-package.yml`: reusable job that runs the test suite on Linux and builds the tarball (`scripts/build-linux.sh`).
 
 ### Build Artifacts Output
 Artifacts are generated in the `artifacts/` folder:
 - `StickLock-v<version>-win-x64.zip` — Standalone portable archive.
 - `StickLock-v<version>-Setup.exe` — Windows Setup installer executable.
 - `StickLock-v<version>-linux-x64.tar.gz` — Linux self-contained tarball with a per-user `install.sh`.
-- `StickLock-v<version>-linux-x86_64.rpm` — Linux RPM package (Fedora / openSUSE / RHEL-family).
 - `checksums.sha256` — SHA256 integrity manifest.
 
 ---

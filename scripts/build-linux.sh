@@ -31,6 +31,7 @@ dotnet publish StickLock.csproj \
     -p:InformationalVersion="$VERSION" \
     -o "$STAGE"
 
+echo "$VERSION" > "$STAGE/VERSION"
 cp installer/linux/install.sh "$STAGE/install.sh"
 cp installer/linux/sticklock.desktop "$STAGE/sticklock.desktop"
 chmod +x "$STAGE/install.sh" "$STAGE/StickLock"

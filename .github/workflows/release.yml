@@ -120,7 +120,6 @@ jobs:
             artifacts/StickLock-v*-Setup.exe
             artifacts/StickLock-v*-win-x64.zip
             artifacts/StickLock-v*-linux-x64.tar.gz
-            artifacts/StickLock-v*-linux-x86_64.rpm
             artifacts/checksums.sha256
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

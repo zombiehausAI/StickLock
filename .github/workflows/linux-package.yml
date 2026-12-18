@@ -1,6 +1,6 @@
 name: Linux Package
 
-# Reusable: runs the test suite on Linux and builds the tarball + RPM for a given version.
+# Reusable: runs the test suite on Linux and builds the tarball for a given version.
 # Called by the release and dev workflows; the packages are uploaded as the "linux-packages" artifact.
 on:
   workflow_call:
@@ -12,7 +12,7 @@ on:
 
 jobs:
   package:
-    name: Test & Package (Linux tar.gz + RPM)
+    name: Test & Package (Linux tar.gz)
     runs-on: ubuntu-latest
 
     steps:
@@ -27,14 +27,8 @@ jobs:
       - name: Run Tests
         run: dotnet test StickLock.Tests/StickLock.Tests.csproj --configuration Release --nologo -v normal
 
-      - name: Install rpmbuild
-        run: sudo apt-get update && sudo apt-get install -y rpm
-
       - name: Build tar.gz
         run: scripts/build-linux.sh "${{ inputs.version }}"
-
-      - name: Build RPM
-        run: scripts/build-rpm.sh "${{ inputs.version }}"
 
       - name: Upload Linux Packages
         uses: actions/upload-artifact@v4
@@ -42,5 +36,4 @@ jobs:
           name: linux-packages
           path: |
             artifacts/StickLock-v*-linux-x64.tar.gz
-            artifacts/StickLock-v*-linux-x86_64.rpm
           if-no-files-found: error

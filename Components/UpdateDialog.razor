@@ -52,7 +52,7 @@
             @if (_isDownloading) {
                 <div class="d-flex flex-column gap-2 mt-2">
                     <div class="d-flex justify-space-between align-center">
-                        <MudText Typo="Typo.caption" Style="color: #00E5FF;">Downloading update installer...</MudText>
+                        <MudText Typo="Typo.caption" Style="color: #00E5FF;">@_stage</MudText>
                         <MudText Typo="Typo.caption" Class="font-weight-bold" Style="color: #00E5FF;">@(_progress)%</MudText>
                     </div>
                     <MudProgressLinear Color="Color.Primary" Value="@_progress" Rounded="true" Size="Size.Medium" />
@@ -80,7 +80,7 @@
                        OnClick="StartDownloadAndInstallAsync"
                        Class="mfd-title"
                        Style="color: #0B0F19; font-weight: 700;">
-                @(_isDownloading ? "Downloading..." : (PlatformInfo.IsLinux ? "Open Release Page" : "Download & Install"))
+                @(_isDownloading ? "Working..." : (PlatformInfo.IsLinux && !UpdateService.CanSelfUpdateLinux ? "Open Release Page" : "Download & Install"))
             </MudButton>
         } else {
             <MudButton Variant="Variant.Filled"
@@ -102,14 +102,15 @@
     [Parameter]
     public AppUpdateInfo UpdateInfo { get; set; } = new();
 
+    private string _stage = "Downloading update...";
     private bool _isDownloading = false;
     private bool _downloadComplete = false;
     private int _progress = 0;
     private string? _downloadedInstallerPath;
 
     private async Task StartDownloadAndInstallAsync() {
-        if (PlatformInfo.IsLinux) {
-            // Linux builds ship as a tarball; there is no in-place installer, so send the user to the release page.
+        if (PlatformInfo.IsLinux && !UpdateService.CanSelfUpdateLinux) {
+            // Not installed via install.sh (e.g. run from source): send the user to the release page.
             BrowserService.OpenUrl("https://github.com/zombiehausAI/StickLock/releases/latest");
             Cancel();
             return;
@@ -117,6 +118,7 @@
 
         _isDownloading = true;
         _progress = 0;
+        _stage = "Downloading update...";
         StateHasChanged();
 
         try {
@@ -126,6 +128,21 @@
             });
 
             _downloadedInstallerPath = await UpdateService.DownloadUpdateAsync(UpdateInfo, progressReporter);
+
+            if (PlatformInfo.IsLinux) {
+                _stage = "Verifying download (SHA-256)...";
+                StateHasChanged();
+                await UpdateService.VerifyDownloadAsync(UpdateInfo, _downloadedInstallerPath);
+
+                _stage = "Installing and restarting. StickLock will close and reopen by itself...";
+                _progress = 100;
+                StateHasChanged();
+                UpdateService.StartLinuxInstall(_downloadedInstallerPath);
+                await Task.Delay(2500); // let the user read the message before the process exits
+                Environment.Exit(0);
+                return;
+            }
+
             _downloadComplete = true;
             _isDownloading = false;
             StateHasChanged();
@@ -134,7 +151,7 @@
             InstallAndRestart();
         } catch (Exception ex) {
             _isDownloading = false;
-            Snackbar.Add($"Download failed: {ex.Message}", Severity.Error);
+            Snackbar.Add($"Update failed: {ex.Message}", Severity.Error);
             StateHasChanged();
         }
     }

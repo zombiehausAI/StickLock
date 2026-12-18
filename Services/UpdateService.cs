@@ -108,6 +108,11 @@ public class UpdateService : IUpdateService {
                     continue;
                 }
 
+                // Only offer releases that actually ship a package for this platform.
+                if (FindPlatformAsset(release) == null) {
+                    continue;
+                }
+
                 var isPrerelease = release.TryGetProperty("prerelease", out var preProp) && preProp.GetBoolean();
                 var targetBranch = release.TryGetProperty("target_commitish", out var branchProp) ? branchProp.GetString() ?? "" : "";
                 var tagName = release.TryGetProperty("tag_name", out var tagProp) ? tagProp.GetString() ?? "" : "";
@@ -146,8 +151,12 @@ public class UpdateService : IUpdateService {
             }
 
             // Fallback: if no specific match found, take the newest release available
-            if (matchedRelease == null && releasesList.Count > 0) {
-                matchedRelease = releasesList[0];
+            if (matchedRelease == null) {
+                matchedRelease = releasesList.FirstOrDefault(r =>
+                    !(r.TryGetProperty("draft", out var d) && d.GetBoolean()) && FindPlatformAsset(r) != null);
+                if (matchedRelease.Value.ValueKind == JsonValueKind.Undefined) {
+                    matchedRelease = null;
+                }
             }
 
             if (matchedRelease == null) {
@@ -171,22 +180,10 @@ public class UpdateService : IUpdateService {
                 info.PublishedAt = pubDate;
             }
 
-            // Find setup executable asset
-            if (selected.TryGetProperty("assets", out var assetsProp) && assetsProp.ValueKind == JsonValueKind.Array) {
-                foreach (var asset in assetsProp.EnumerateArray()) {
-                    var name = asset.TryGetProperty("name", out var nameProp) ? nameProp.GetString() ?? "" : "";
-                    var isPlatformAsset = OperatingSystem.IsLinux()
-                        ? name.Contains("linux", StringComparison.OrdinalIgnoreCase) &&
-                          (name.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".AppImage", StringComparison.OrdinalIgnoreCase))
-                        : name.EndsWith("-Setup.exe", StringComparison.OrdinalIgnoreCase) ||
-                          name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
-                    if (isPlatformAsset) {
-                        info.InstallerFileName = name;
-                        info.DownloadUrl = asset.TryGetProperty("browser_download_url", out var urlProp) ? urlProp.GetString() ?? "" : "";
-                        info.FileSizeBytes = asset.TryGetProperty("size", out var sizeProp) ? sizeProp.GetInt64() : 0;
-                        break;
-                    }
-                }
+            if (FindPlatformAsset(selected) is { } asset) {
+                info.InstallerFileName = asset.GetProperty("name").GetString() ?? "";
+                info.DownloadUrl = asset.TryGetProperty("browser_download_url", out var urlProp) ? urlProp.GetString() ?? "" : "";
+                info.FileSizeBytes = asset.TryGetProperty("size", out var sizeProp) ? sizeProp.GetInt64() : 0;
             }
 
             var isCrossChannelSwitch = !BelongsToChannel(currentVerStr, activeChannel);
@@ -262,6 +259,70 @@ public class UpdateService : IUpdateService {
 
         Process.Start(psi);
         Environment.Exit(0);
+    }
+
+    /// <summary>The release asset for this platform: the .tar.gz on Linux, the Setup .exe on Windows.</summary>
+    private static JsonElement? FindPlatformAsset(JsonElement release) {
+        if (!release.TryGetProperty("assets", out var assetsProp) || assetsProp.ValueKind != JsonValueKind.Array) {
+            return null;
+        }
+        foreach (var asset in assetsProp.EnumerateArray()) {
+            var name = asset.TryGetProperty("name", out var nameProp) ? nameProp.GetString() ?? "" : "";
+            var isPlatformAsset = OperatingSystem.IsLinux()
+                ? name.Contains("linux", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase)
+                : name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+            if (isPlatformAsset) {
+                return asset;
+            }
+        }
+        return null;
+    }
+
+    private static string InstalledScriptPath => Path.Combine(AppContext.BaseDirectory, "install.sh");
+
+    /// <summary>True when this copy was installed via install.sh, so it can replace itself in place.</summary>
+    public bool CanSelfUpdateLinux =>
+        OperatingSystem.IsLinux() && File.Exists(InstalledScriptPath) && File.Exists(Path.Combine(AppContext.BaseDirectory, "VERSION"));
+
+    /// <summary>Checks the downloaded file against the release's checksums.sha256. Throws if it is missing or does not match.</summary>
+    public async Task VerifyDownloadAsync(AppUpdateInfo updateInfo, string downloadedPath, CancellationToken cancellationToken = default) {
+        var sumsUrl = updateInfo.DownloadUrl.Substring(0, updateInfo.DownloadUrl.LastIndexOf('/') + 1) + "checksums.sha256";
+        string sums;
+        try {
+            sums = await _httpClient.GetStringAsync(sumsUrl, cancellationToken);
+        } catch (Exception ex) {
+            throw new InvalidOperationException($"Could not fetch checksums.sha256 for this release ({ex.Message}).");
+        }
+
+        var fileName = Path.GetFileName(downloadedPath);
+        string? expected = null;
+        foreach (var line in sums.Split('\n', StringSplitOptions.RemoveEmptyEntries)) {
+            var parts = line.Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 2 && parts[1].TrimStart('*').Trim() == fileName) {
+                expected = parts[0];
+                break;
+            }
+        }
+        if (expected == null) {
+            throw new InvalidOperationException($"checksums.sha256 has no entry for {fileName}.");
+        }
+
+        await using var stream = File.OpenRead(downloadedPath);
+        var actual = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken));
+        if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase)) {
+            throw new InvalidOperationException("Checksum mismatch: the download is corrupt or has been tampered with.");
+        }
+        _logService.LogSuccess("Update download verified (SHA-256)", fileName);
+    }
+
+    /// <summary>Hands the verified tarball to the installed install.sh, which waits for this process to exit, installs, and relaunches.</summary>
+    public void StartLinuxInstall(string tarballPath) {
+        _logService.LogInfo("Installing update via install.sh...");
+        var psi = new ProcessStartInfo { FileName = "setsid", UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var arg in new[] { "/bin/bash", InstalledScriptPath, "install-tarball", tarballPath, "--relaunch", "--wait-pid", Environment.ProcessId.ToString() }) {
+            psi.ArgumentList.Add(arg);
+        }
+        Process.Start(psi);
     }
 
     private static string GetCurrentAppVersion() {

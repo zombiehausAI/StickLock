@@ -77,7 +77,10 @@ public class UpdateServiceTests {
         var json = $@"{{
             ""tag_name"": ""v{currentVer}"",
             ""body"": ""Current release"",
-            ""assets"": []
+            ""assets"": [
+                {{ ""name"": ""StickLock-v{currentVer}-Setup.exe"", ""browser_download_url"": ""https://example.invalid/a.exe"", ""size"": 1 }},
+                {{ ""name"": ""StickLock-v{currentVer}-linux-x64.tar.gz"", ""browser_download_url"": ""https://example.invalid/a.tar.gz"", ""size"": 1 }}
+            ]
         }}";
 
         var mockHandler = new MockHttpMessageHandler(req => new HttpResponseMessage(HttpStatusCode.OK) {
@@ -155,6 +158,11 @@ public class UpdateServiceTests {
                         ""name"": ""StickLock-v1.1.0-alpha.22-Setup.exe"",
                         ""browser_download_url"": ""https://github.com/zombiehausAI/StickLock/releases/download/v1.1.0-alpha.22/StickLock-v1.1.0-alpha.22-Setup.exe"",
                         ""size"": 40000000
+                    },
+                    {
+                        ""name"": ""StickLock-v1.1.0-alpha.22-linux-x64.tar.gz"",
+                        ""browser_download_url"": ""https://github.com/zombiehausAI/StickLock/releases/download/v1.1.0-alpha.22/StickLock-v1.1.0-alpha.22-linux-x64.tar.gz"",
+                        ""size"": 40000000
                     }
                 ]
             },
@@ -168,6 +176,11 @@ public class UpdateServiceTests {
                         ""name"": ""StickLock-v1.1.0-beta.5-Setup.exe"",
                         ""browser_download_url"": ""https://github.com/zombiehausAI/StickLock/releases/download/v1.1.0-beta.5/StickLock-v1.1.0-beta.5-Setup.exe"",
                         ""size"": 40000000
+                    },
+                    {
+                        ""name"": ""StickLock-v1.1.0-beta.5-linux-x64.tar.gz"",
+                        ""browser_download_url"": ""https://github.com/zombiehausAI/StickLock/releases/download/v1.1.0-beta.5/StickLock-v1.1.0-beta.5-linux-x64.tar.gz"",
+                        ""size"": 40000000
                     }
                 ]
             },
@@ -180,6 +193,11 @@ public class UpdateServiceTests {
                     {
                         ""name"": ""StickLock-v1.0.2-Setup.exe"",
                         ""browser_download_url"": ""https://github.com/zombiehausAI/StickLock/releases/download/v1.0.2/StickLock-v1.0.2-Setup.exe"",
+                        ""size"": 40000000
+                    },
+                    {
+                        ""name"": ""StickLock-v1.0.2-linux-x64.tar.gz"",
+                        ""browser_download_url"": ""https://github.com/zombiehausAI/StickLock/releases/download/v1.0.2/StickLock-v1.0.2-linux-x64.tar.gz"",
                         ""size"": 40000000
                     }
                 ]
@@ -268,5 +286,49 @@ public class UpdateServiceTests {
         Assert.True(UpdateService.IsNewerVersion("1.1.0-alpha.31", "1.1.0-alpha.30"));
         Assert.False(UpdateService.IsNewerVersion("1.1.0-alpha.30", "1.1.0-alpha.31"));
     }
-}
 
+    [Fact]
+    public async Task CheckForUpdateAsync_SkipsReleasesWithoutPackageForThisPlatform() {
+        var asset = OperatingSystem.IsLinux() ? "linux-x64.tar.gz" : "Setup.exe";
+        var other = OperatingSystem.IsLinux() ? "Setup.exe" : "linux-x64.tar.gz";
+        var json = $@"[
+            {{ ""tag_name"": ""v9.0.0"", ""prerelease"": false, ""assets"": [ {{ ""name"": ""StickLock-v9.0.0-{other}"", ""browser_download_url"": ""https://example.invalid/x"", ""size"": 1 }} ] }},
+            {{ ""tag_name"": ""v8.0.0"", ""prerelease"": false, ""assets"": [ {{ ""name"": ""StickLock-v8.0.0-{asset}"", ""browser_download_url"": ""https://example.invalid/y"", ""size"": 1 }} ] }}
+        ]";
+        var handler = new MockHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) {
+            Content = new StringContent(json, Encoding.UTF8, "application/json")
+        });
+        var service = new UpdateService(new ActivityLogService(), new HttpClient(handler));
+
+        var info = await service.CheckForUpdateAsync(force: true, channel: "Release");
+
+        Assert.Equal("8.0.0", info.LatestVersion);
+        Assert.EndsWith(asset, info.InstallerFileName);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task VerifyDownloadAsync_AcceptsMatchingChecksum_RejectsMismatch(bool matches) {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        try {
+            var file = Path.Combine(dir, "StickLock-v1.0.0-linux-x64.tar.gz");
+            await File.WriteAllBytesAsync(file, Encoding.UTF8.GetBytes("payload"));
+            var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(matches ? "payload" : "other"))).ToLowerInvariant();
+            var handler = new MockHttpMessageHandler(req => {
+                Assert.EndsWith("/checksums.sha256", req.RequestUri!.AbsolutePath);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent($"{hash}  StickLock-v1.0.0-linux-x64.tar.gz\n") };
+            });
+            var service = new UpdateService(new ActivityLogService(), new HttpClient(handler));
+            var info = new AppUpdateInfo { DownloadUrl = "https://example.invalid/dl/StickLock-v1.0.0-linux-x64.tar.gz" };
+
+            if (matches) {
+                await service.VerifyDownloadAsync(info, file);
+            } else {
+                await Assert.ThrowsAsync<InvalidOperationException>(() => service.VerifyDownloadAsync(info, file));
+            }
+        } finally {
+            Directory.Delete(dir, true);
+        }
+    }
+}
